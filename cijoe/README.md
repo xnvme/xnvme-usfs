@@ -98,7 +98,9 @@ The drive is overwritten. To compare two builds, for instance before and
 after an update of xNVMe, run the workflow for each, and set
 `XNVME_USFS_PERF_BASELINE` to the first run's `artifacts/perf.json` for the
 second run. The second run's `perf.md` then gives each figure relative to
-the first run's.
+the first run's. With `XNVME_USFS_PERF_PROFILE=1`, `perf record` samples the
+host's CPUs during each workload, and `artifacts/perf-<rung>.txt` lists the
+functions with the most samples.
 
 ## tests/test_fs.py
 
