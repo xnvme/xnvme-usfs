@@ -318,7 +318,7 @@ public:
 	uint64_t CommandBytes() const {
 		return chunk;
 	}
-	void Poke();
+	void Reap();
 	void Finish(int cls = FINISH_CLASS);
 	void Read(void *buf, uint64_t nbytes, uint64_t offset);
 	void Write(const void *buf, uint64_t nbytes, uint64_t offset);
@@ -498,7 +498,7 @@ static void Completed(struct xnvme_cmd_ctx *ctx, void *arg) {
 
 //! Hands each command that completed on 'queue' to Completed. Returns 0, also where xnvme_queue_reap() asks to be
 //! called again, or the negative errno of a failed queue.
-static int Reap(struct xnvme_queue *queue) {
+static int ReapQueue(struct xnvme_queue *queue) {
 	struct xnvme_cmd_ctx *done[QUEUE_DEPTH];
 	uint32_t n = 0;
 	int err = xnvme_queue_reap(queue, done, QUEUE_DEPTH, &n);
@@ -511,7 +511,7 @@ static int Reap(struct xnvme_queue *queue) {
 //! Waits until nothing is in flight on 'queue', ignoring a failed queue, before the queue is torn down or after a
 //! submission threw
 static void ReapAll(struct xnvme_queue *queue) {
-	while (xnvme_queue_get_outstanding(queue) && Reap(queue) == 0) {
+	while (xnvme_queue_get_outstanding(queue) && ReapQueue(queue) == 0) {
 	}
 }
 
@@ -521,7 +521,7 @@ static void ReapAll(struct xnvme_queue *queue) {
 static uint32_t TakeSlot(Drive::ThreadQueue &q, bool buffer = true) {
 	for (;;) {
 		while (q.free_slots.empty()) {
-			if (Reap(q.queue) < 0) {
+			if (ReapQueue(q.queue) < 0) {
 				Fail(EIO, "xnvme usfs: polling a queue failed");
 			}
 		}
@@ -599,7 +599,7 @@ static void Drain(Drive::ThreadQueue &q, int cls) {
 	    cls,
 	    [](void *arg) {
 		    auto queue = static_cast<xnvme_queue *>(arg);
-		    if (Reap(queue) < 0) {
+		    if (ReapQueue(queue) < 0) {
 			    Fail(EIO, "xnvme usfs: polling a queue failed");
 		    }
 		    return xnvme_queue_get_outstanding(queue) == 0;
@@ -1078,9 +1078,9 @@ void Drive::BeginFlush(Completion *c) {
 	});
 }
 
-void Drive::Poke() {
+void Drive::Reap() {
 	auto &q = Queue();
-	if (Reap(q.queue) < 0) {
+	if (ReapQueue(q.queue) < 0) {
 		Fail(EIO, "xnvme usfs: polling a queue on '%s' failed", path.c_str());
 	}
 }
@@ -1373,9 +1373,9 @@ void Member::UnregisterDmabuf(void *vaddr) {
 	drives[0]->UnregisterDmabuf(vaddr);
 }
 
-void Member::Poke() {
+void Member::Reap() {
 	for (auto &d : drives) {
-		d->Poke();
+		d->Reap();
 	}
 }
 

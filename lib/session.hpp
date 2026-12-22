@@ -44,7 +44,7 @@ struct Request {
 	uint64_t result = 0;
 
 	Completion completion;
-	//! The members the request's commands went to, which Poll and Wait poke.
+	//! The members the request's commands went to, which Poll and Wait reap.
 	std::vector<Member *> members;
 };
 
