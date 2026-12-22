@@ -6,8 +6,8 @@
 // The C interface of xnvme usfs, from C: files opened, written, read back, truncated and synced on a
 // pool 'xnvme usfs serve' serves, requests submitted and polled, names made, listed, renamed and
 // removed, also while open, and errors returned as negative errno with a message. Run beside the
-// server, with XNVME_USFS_SOCKET_DIR and XNVME_USFS_HOMI_ID set, and with XNVME_USFS_APPEND_BUFFER set
-// to cover appends held in memory.
+// server, with XNVME_USFS_SOCKET_DIR and XNVME_USFS_HOMI_ID set, and with XNVME_USFS_APPEND_BUFFER unset
+// and set to 0, to cover appends held in memory and appends written at once.
 //
 // Not covered: xnvme_usfs_close() returning the errno of a failed write of held appends, since
 // nothing in a guest makes a drive fail a write.
@@ -43,6 +43,18 @@ static int failures;
 	} while (0)
 
 #define MIB (1024 * 1024)
+
+/**
+ * Whether the library holds short appends in memory, as it does unless XNVME_USFS_APPEND_BUFFER
+ * is 0
+ */
+static int
+appends_held(void)
+{
+	const char *buffer = getenv("XNVME_USFS_APPEND_BUFFER");
+
+	return !buffer || strcmp(buffer, "0") != 0;
+}
 
 /**
  * Pages through 'dir' 'max' entries a call, as an iterator does, appending "name:kind " to
@@ -394,7 +406,7 @@ main(int argc, char **argv)
 			      xnvme_usfs_wait(a) == -EINVAL);
 			// Appended to within the end's block and held in memory, which a direct
 			// read cannot have
-			if (getenv("XNVME_USFS_APPEND_BUFFER")) {
+			if (appends_held()) {
 				CHECK(xnvme_usfs_pwrite(d, "tail", 4, len) == 4);
 				CHECK(xnvme_usfs_submit_direct(d, a, dma, 4 * bs, 3 * MIB) == 0 &&
 				      xnvme_usfs_wait(a) == -EINVAL);

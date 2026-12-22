@@ -16,7 +16,7 @@ Each rung runs, in this order: an idle period of IDLE seconds; TPC-H queries at 
 DuckDB process per query, each query once, cold, with DuckDB's memory_limit at xnvme_usfs.perf.memory_limit GiB and its
 temporary directory on the storage measured; RocksDB's db_bench fillrandom of xnvme_usfs.perf.rocksdb_num keys, then
 readrandom of that database; fillrandom with a sync after every write; and on the xnvme usfs rungs fillrandom
-again with XNVME_USFS_APPEND_BUFFER set, as fillbuffered. DuckDB runs in a systemd scope whose
+again with XNVME_USFS_APPEND_BUFFER=0, as fillthrough. DuckDB runs in a systemd scope whose
 MemoryMax is the limit plus HEADROOM_GIB and db_bench in one of ROCKSDB_MEMORY, both without swap, so the page cache
 of the io_uring and xfs rungs holds what fits in that memory and no more. Before each DuckDB query and before
 readrandom, the page cache of the database's files is dropped on xfs and that of the block device on io_uring.
@@ -293,8 +293,8 @@ def program(cijoe, rung, dev, mnt):
     ]
     if usfs:
         lines += [
-            "buffered() { export XNVME_USFS_APPEND_BUFFER=1; rocks \"$@\"; rc=$?; unset XNVME_USFS_APPEND_BUFFER; return $rc; }",
-            "measure fillbuffered buffered --benchmarks=fillrandom --sync=false --fs_uri=xnvme-usfs://ci --db=/perf/buffered",
+            "through() { export XNVME_USFS_APPEND_BUFFER=0; rocks \"$@\"; rc=$?; unset XNVME_USFS_APPEND_BUFFER; return $rc; }",
+            "measure fillthrough through --benchmarks=fillrandom --sync=false --fs_uri=xnvme-usfs://ci --db=/perf/through",
         ]
     return "\n".join(lines) + "\n"
 
@@ -405,7 +405,7 @@ def figures(record):
     for name in sorted(n for n in w if n.startswith("duckdb-")):
         out[f"{name} s"] = get(name, "real")
         out[f"{name} CPU s"] = get(name, "cpu")
-    for name in ("fillrandom", "fillbuffered", "readrandom", "fillsync"):
+    for name in ("fillrandom", "fillthrough", "readrandom", "fillsync"):
         if name not in w:
             continue
         n, cpu = get(name, "operations"), get(name, "cpu")

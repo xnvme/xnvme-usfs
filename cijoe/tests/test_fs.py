@@ -378,10 +378,10 @@ def test_capi(cijoe, device, be_opts, cli_args):
     env = _serve(cijoe, device, homi_id)
 
     try:
-        err, _ = cijoe.run(f"{env} xnvme test usfs-capi {POOL}")
+        err, _ = cijoe.run(f"{env} XNVME_USFS_APPEND_BUFFER=0 xnvme test usfs-capi {POOL}")
         assert not err, "the C interface failed with appends written through"
 
-        err, _ = cijoe.run(f"{env} XNVME_USFS_APPEND_BUFFER=1 xnvme test usfs-capi {POOL}")
+        err, _ = cijoe.run(f"{env} xnvme test usfs-capi {POOL}")
         assert not err, "the C interface failed with appends held until a sync"
     finally:
         _stop(cijoe)

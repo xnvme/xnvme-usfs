@@ -743,8 +743,8 @@ class file {
 	pread(detail::span<std::byte> buf, uint64_t offset);
 
 	/**
-	 * Writes the 'nbytes' bytes of 'buf' to the file at 'offset', and waits for them; where
-	 * XNVME_USFS_APPEND_BUFFER is set, an append shorter than a command is held in memory
+	 * Writes the 'nbytes' bytes of 'buf' to the file at 'offset', and waits for them; unless
+	 * XNVME_USFS_APPEND_BUFFER is 0, an append shorter than a command is held in memory
 	 * instead, for xnvme_usfs_fsync() or xnvme_usfs_close() to write
 	 *
 	 * @note In this signature: 'nbytes' is the size of 'buf'.

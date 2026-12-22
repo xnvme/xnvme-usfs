@@ -94,8 +94,8 @@ private:
 	void Start(Request &r);
 	//! Called under 'lock'.
 	void LeaseTo(uint64_t end);
-	//! Whether an append of 'nbytes' stays in the stage until a sync instead of being written at once: only with
-	//! XNVME_USFS_APPEND_BUFFER, and only where the append is smaller than one command.
+	//! Whether an append of 'nbytes' stays in the stage until a sync instead of being written at once: unless
+	//! XNVME_USFS_APPEND_BUFFER is 0, and only where the append is smaller than one command.
 	bool Held(uint64_t nbytes) const;
 	//! Bytes past 'size' the stage holds that are not on the drive yet. Called under 'lock'.
 	uint64_t Pending() const;
@@ -121,7 +121,7 @@ private:
 	bool dirty = false;
 	//! DMA memory of one command's size holding the file from 'stage_at', the start of the block holding the end,
 	//! for 'stage_fill' bytes: that block as on the drive, then appends past 'size' not written yet. Appends stay there
-	//! only with XNVME_USFS_APPEND_BUFFER, and are lost when the process exits before writing them. Zero past
+	//! unless XNVME_USFS_APPEND_BUFFER is 0, and are lost when the process exits before writing them. Zero past
 	//! 'stage_fill', so a write pads with zeros. 'stage_at' is NO_STAGE when the block is not loaded. Under 'lock'.
 	static constexpr uint64_t NO_STAGE = UINT64_MAX;
 	uint8_t *stage = nullptr;
@@ -166,8 +166,8 @@ public:
 	Client client;
 	uint64_t extent_size;
 	uint32_t block_size = 0;
-	//! XNVME_USFS_APPEND_BUFFER set to anything but 0: files hold appends in memory until a sync, up to one command.
-	bool buffer_appends = false;
+	//! True unless XNVME_USFS_APPEND_BUFFER is 0: files hold appends in memory until a sync, up to one command.
+	bool buffer_appends = true;
 
 private:
 	void Sample(const std::string &path);

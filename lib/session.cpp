@@ -418,7 +418,7 @@ Session::Session(const std::string &pool_p, const std::string &socket_path_p, co
 		block_size = std::max(block_size, members.back()->BlockSize());
 	}
 	auto buffer = getenv("XNVME_USFS_APPEND_BUFFER");
-	buffer_appends = buffer && *buffer && strcmp(buffer, "0") != 0;
+	buffer_appends = !buffer || strcmp(buffer, "0") != 0;
 	auto stats = getenv("XNVME_USFS_STATS");
 	if (stats && *stats) {
 		sampler = std::thread(&Session::Sample, this, std::string(stats));
