@@ -56,9 +56,9 @@ it and syncs it:
 2. `xnvme_usfs_open()` asks the server to open the file. The server answers
    with a handle, the size of the file and the extents of the file.
 3. For a write beyond the extents of the file, the library asks the server
-   for a lease of more extents. The server allocates free extents, clears
-   them with Write Zeroes commands, and appends them to the extent list of
-   the file, which the server holds in memory.
+   for a lease of more extents. The server allocates free extents and
+   appends them to the extent list of the file, which the server holds in
+   memory.
 4. The library writes the bytes to the extents on the queues of the calling
    thread.
 5. `xnvme_usfs_fsync()` flushes every member and then commits the size of the

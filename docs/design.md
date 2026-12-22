@@ -256,19 +256,32 @@ them.
 
 ### Zeros past the end of a file
 
-`xnvme usfs serve` clears an extent with the Write Zeroes command before it
-leases the extent to a file. A truncate that cuts an extent writes zeros from
-the new size to the end of that extent, or to the old size if that comes
-first. A range of a file that nothing wrote therefore reads as zeros, and no
-file returns bytes that an earlier file left on the drive.
+`xnvme usfs serve` leases an extent as it is on the drive, holding what an
+earlier file wrote there. The bytes of a file below its size that nothing
+wrote must read as zeros, and the library zeroes them when they become part
+of the file: the gap between the end of a file and a write that starts past
+it, the range up to a larger size that a truncate sets, and the part of a
+newly leased extent that lies below the size, where a truncate made the file
+larger than its extents. The whole blocks of such a range are cleared with
+the Write Zeroes command where the controller has it. The bytes past the end
+of a file are not zeroed, and a truncate that makes a file smaller writes
+nothing.
+
+An append, the common case, starts at the end of the file and leaves no gap,
+so it costs no zeroing. Zeroing an extent when it is leased, as the server
+did before, writes each extent twice on a drive without Write Zeroes: once
+with zeros, and once with the file's data.
+
+A write past the end sets the new size when it is submitted. A read that
+races such a write can return what the extents held before, which may be the
+data of an earlier file.
 
 ### Appends
 
 An open file keeps the block that holds its end in memory. An append that
 starts or ends inside a block, such as a log record, is written from that
-copy as whole blocks, without first reading the block from the drive. The
-bytes past the end of the file in that block are zeros, as the previous
-section describes.
+copy as whole blocks, without first reading the block from the drive. The copy
+holds zeros past the end of the file.
 
 The file writes such an append before the call returns, while holding the
 file's lock, so two appends to one block reach the drive in order. The block

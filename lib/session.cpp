@@ -139,6 +139,11 @@ void File::Start(Request &r) {
 				WriteStage();
 				stage_at = NO_STAGE;
 				LeaseTo(r.offset + r.nbytes);
+				// The bytes between the end and a write past it are part of the file and read as zeros. The new size takes
+				// effect before the write completes, so a read that races the write may return what the extents held before.
+				if (r.offset > size) {
+					ZeroRange(size, r.offset);
+				}
 				size = std::max(size, r.offset + r.nbytes);
 				dirty = true;
 				r.result = r.nbytes;
@@ -190,10 +195,40 @@ void File::Start(Request &r) {
 
 void File::LeaseTo(uint64_t end) {
 	uint64_t need = (end + session->extent_size - 1) / session->extent_size;
+	uint64_t had = extents.size();
 	while (extents.size() < need) {
 		auto count = std::min<uint64_t>(need - extents.size(), MAX_LEASE);
 		auto got = session->client.Lease(handle, uint32_t(count));
 		extents.insert(extents.end(), got.begin(), got.end());
+	}
+	if (extents.size() > had) {
+		ZeroRange(had * session->extent_size, size);
+	}
+}
+
+void File::ZeroRange(uint64_t from, uint64_t to) {
+	to = std::min(to, uint64_t(extents.size()) * session->extent_size);
+	if (from >= to) {
+		return;
+	}
+	uint64_t bs = session->block_size;
+	uint64_t head = std::min((from + bs - 1) / bs * bs, to);
+	uint64_t tail = std::max(to / bs * bs, head);
+	// A part of a block is written as bytes, which keeps the rest of the block
+	auto bytes = [&](uint64_t at, uint64_t end) {
+		std::vector<uint8_t> zeros(end - at, 0);
+		for (auto &p : Pieces(end - at, at)) {
+			session->MemberOf(p.extent).Write(zeros.data(), p.nbytes, session->OffsetOf(p.extent, p.within));
+		}
+	};
+	if (head > from) {
+		bytes(from, head);
+	}
+	for (auto &p : Pieces(tail - head, head)) {
+		session->MemberOf(p.extent).Zero(session->OffsetOf(p.extent, p.within), p.nbytes);
+	}
+	if (to > tail) {
+		bytes(tail, to);
 	}
 }
 
@@ -218,8 +253,8 @@ void File::LoadStage() {
 	uint64_t start = size / bs * bs;
 	uint64_t head = size - start;
 	memset(stage, 0, stage_nbytes);
-	// Past the end of the file the drive holds zeros: extents are cleared when leased, and Truncate clears the rest
-	// of a block it cuts. So only a block holding bytes of the file is read, and not one a truncate grew the file to.
+	// Only a block holding bytes of the file is read, and not one a truncate grew the file to. Past the end the drive
+	// may hold what an earlier file wrote, so the stage holds zeros there instead.
 	if (head && start / session->extent_size < extents.size()) {
 		auto e = extents[start / session->extent_size];
 		auto &m = session->MemberOf(e);
@@ -391,14 +426,11 @@ void File::Truncate(uint64_t new_size) {
 	XNVME_USFS_TRACE("truncate", Name(), new_size);
 	std::lock_guard<std::mutex> guard(lock);
 	WriteStage();
-	// The extent that holds the new end still holds the bytes past it. They are zeroed, so that after a later write
-	// beyond the new end the bytes in between read as zeros
+	// The bytes past a smaller size may stay as they are: a later write past the end or a larger size zeroes them.
+	// The bytes up to a larger size read as zeros.
 	auto es = session->extent_size;
-	auto index = new_size / es;
-	if (new_size < size && new_size % es && index < extents.size()) {
-		std::vector<uint8_t> zeros(std::min(size, (index + 1) * es) - new_size, 0);
-		session->MemberOf(extents[index])
-		    .Write(zeros.data(), zeros.size(), session->OffsetOf(extents[index], new_size % es));
+	if (new_size > size) {
+		ZeroRange(size, new_size);
 	}
 	session->client.Truncate(handle, new_size);
 	stage_at = NO_STAGE;
