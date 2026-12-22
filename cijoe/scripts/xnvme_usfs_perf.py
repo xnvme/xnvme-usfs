@@ -10,18 +10,22 @@ The same DuckDB and RocksDB workloads, small enough for a run of minutes, on one
   io_uring_cmd  xnvme usfs passing NVMe commands through the namespace's character device, the drive on nvme
   io_uring      xnvme usfs on the namespace's block device, through the page cache
   xfs           DuckDB and RocksDB on XFS on the namespace, without xnvme usfs
+  xfs_direct    RocksDB on XFS with O_DIRECT for its reads, flushes and compactions; DuckDB has no such setting
 
 Each rung runs, in this order: an idle period of IDLE seconds; TPC-H queries at scale factor xnvme_usfs.perf.sf, one
 DuckDB process per query, each query once, cold, with DuckDB's memory_limit at xnvme_usfs.perf.memory_limit GiB and its
 temporary directory on the storage measured; RocksDB's db_bench fillrandom of xnvme_usfs.perf.rocksdb_num keys, then
-readrandom of that database; and fillrandom with a sync after every write. DuckDB runs in a systemd scope whose
+readrandom of that database; fillrandom with a sync after every write; and on the xnvme usfs rungs fillrandom
+again with XNVME_USFS_APPEND_BUFFER set, as fillbuffered. DuckDB runs in a systemd scope whose
 MemoryMax is the limit plus HEADROOM_GIB and db_bench in one of ROCKSDB_MEMORY, both without swap, so the page cache
 of the io_uring and xfs rungs holds what fits in that memory and no more. Before each DuckDB query and before
 readrandom, the page cache of the database's files is dropped on xfs and that of the block device on io_uring.
 
 Every workload is timed, and the host's busy CPU time (user, nice, system, irq, softirq and steal in /proc/stat) is
 counted over it: on the xnvme usfs rungs it includes 'xnvme usfs serve' and on homi the HOMI server, and the idle
-period gives the rate at which the host is busy without a workload. The DuckDB build of xnvme_usfs_build runs every
+period gives the rate at which the host is busy without a workload. The workload's own user and system time is
+recorded, and so is the CPU time of each process that runs through the whole workload, such as the servers and the
+kernel's threads, of which the TOP_PROCESSES busiest are listed. The DuckDB build of xnvme_usfs_build runs every
 rung, with the xnvme_usfs extension loaded only where it is used, and the same holds for its db_bench.
 
 Actions, each a step of workflows/xnvme-usfs-perf.yaml:
@@ -52,7 +56,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from xnvme_usfs_build import built, paths  # noqa: E402
 from xnvme_usfs_homi import homi_running, start, units  # noqa: E402
 
-RUNGS = ("homi", "io_uring_cmd", "io_uring", "xfs")
+RUNGS = ("homi", "io_uring_cmd", "io_uring", "xfs", "xfs_direct")
+XFS_RUNGS = ("xfs", "xfs_direct")
 IDLE = 5
 SF = 100
 QUERIES = [1, 18]
@@ -64,6 +69,7 @@ ROCKSDB_READS = 200_000
 ROCKSDB_CACHE = 64 << 20
 ROCKSDB_MEMORY = "512M"
 SYNCED_NUM = 2000
+TOP_PROCESSES = 8
 SCOPE = "xnvme-usfs-perf"
 SCRIPT = "/dev/shm/xnvme-usfs-perf.sh"
 MARKER = "/run/xnvme-usfs-busy"
@@ -201,7 +207,7 @@ def program(cijoe, rung, dev, mnt):
     cache = int(conf(cijoe, "rocksdb_cache", ROCKSDB_CACHE))
     memory = str(conf(cijoe, "rocksdb_memory", ROCKSDB_MEMORY))
     synced = int(conf(cijoe, "synced_num", SYNCED_NUM))
-    usfs = rung != "xfs"
+    usfs = rung not in XFS_RUNGS
     if usfs:
         attach, tmp, put = "LOAD xnvme_usfs;\nATTACH 'xnvme-usfs://ci/tpch.db' AS t;", "xnvme-usfs://ci/tmp", (
             "xnvme usfs cp ci in $db tpch.db >/dev/null")
@@ -209,10 +215,15 @@ def program(cijoe, rung, dev, mnt):
     else:
         attach, tmp, put = f"ATTACH '{mnt}/tpch.db' AS t;", f"{mnt}/tmp", f"cp $db {mnt}/tpch.db && sync"
         where, synced_at = f"--db={mnt}/rocksdb", f"--db={mnt}/synced"
+    if rung == "xfs_direct":
+        where += " --use_direct_reads=true --use_direct_io_for_flush_and_compaction=true"
+        synced_at += " --use_direct_reads=true --use_direct_io_for_flush_and_compaction=true"
+        queries = []
     drop_db = {"xfs": f"dd if={mnt}/tpch.db iflag=nocache count=0 status=none",
                "io_uring": f"dd if={dev} iflag=nocache count=0 status=none"}.get(rung, ":")
-    drop_rocksdb = {"xfs": f"for f in {mnt}/rocksdb/*; do dd if=$f iflag=nocache count=0 status=none; done",
-                    "io_uring": drop_db}.get(rung, ":")
+    drop_rocksdb = {"io_uring": drop_db}.get(rung, ":")
+    if not usfs:
+        drop_rocksdb = f"for f in {mnt}/rocksdb/*; do dd if=$f iflag=nocache count=0 status=none; done"
     scope = f"systemctl reset-failed {SCOPE}.scope 2>/dev/null; systemd-run --scope --quiet --unit={SCOPE} -p MemorySwapMax=0"
     bench = (f"build/rocksdb-release/db_bench {where} --compression_type=none --value_size=100 --statistics=false"
              f" --histogram=false --cache_size={cache} --num={num}")
@@ -222,19 +233,34 @@ def program(cijoe, rung, dev, mnt):
         "work=$(mktemp -d /dev/shm/xnvme-usfs-perf.XXXXXX)",
         "trap 'rm -rf $work' EXIT",
         "busy() { awk '/^cpu /{print $2+$3+$4+$7+$8+$9}' /proc/stat; }",
+        # Per process: pid, user plus system ticks and the name, which may hold spaces, from after the last ')'
+        "procs() { awk '{p=index($0, \" (\"); e=0; for (k=length($0); k>p; k--) if (substr($0, k, 1) == \")\") { e=k; break };"
+        " n=split(substr($0, e+2), f, \" \"); print substr($0, 1, p-1), f[12]+f[13], substr($0, p+2, e-p-2)}'"
+        " /proc/[0-9]*/stat 2>/dev/null; }",
+        # The processes found at both ends of a workload, the busiest first
+        "top() { awk -v l=$1 -v clk=$CLK 'NR==FNR{t[$1]=$2; next} ($1 in t){d=($2-t[$1])/clk;"
+        " if (d > 0) {c=$0; sub(/^[^ ]+ [^ ]+ /, \"\", c); gsub(/ /, \"_\", c);"
+        " printf \"%.3f == process %s pid=%s comm=%s cpu=%.3f\\n\", d, l, $1, c, d}}' $work/p0 $work/p1"
+        f" | sort -g -r | head -n {TOP_PROCESSES} | cut -d' ' -f2-; }}",
         # Every workload's line: its label, exit status, seconds and the host's busy CPU seconds
-        "measure() { l=$1; shift; c0=$(busy); t0=$(date +%s.%N); \"$@\"; rc=$?; c1=$(busy); t1=$(date +%s.%N);"
+        "measure() { l=$1; shift; procs > $work/p0; c0=$(busy); t0=$(date +%s.%N); \"$@\"; rc=$?; c1=$(busy);"
+        " t1=$(date +%s.%N); procs > $work/p1;"
         " awk -v l=$l -v rc=$rc -v t0=$t0 -v t1=$t1 -v c0=$c0 -v c1=$c1 -v clk=$CLK"
-        " 'BEGIN{printf \"== measured %s rc=%d wall=%.3f cpu=%.3f\\n\", l, rc, t1 - t0, (c1 - c0) / clk}'; return $rc; }",
+        " 'BEGIN{printf \"== measured %s rc=%d wall=%.3f cpu=%.3f\\n\", l, rc, t1 - t0, (c1 - c0) / clk}'; top $l;"
+        " return $rc; }",
         "query() { " + drop_db + f"; {scope} -p MemoryMax={gib + HEADROOM_GIB}G build/release/duckdb -init /dev/null"
         " -c \".read $1\" > $work/out 2>&1; rc=$?; grep '^Run Time' $work/out; [ $rc = 0 ] || tail -n 5 $work/out;"
         " return $rc; }",
-        f"rocks() {{ {scope} -p MemoryMax={memory} {bench} \"$@\"; }}",
+        # bash's time reports db_bench's own user and system time; db_bench's stderr goes past it on fd 3
+        "TIMEFORMAT='== time user=%U sys=%S'",
+        f"rocks() {{ {{ time {{ {scope} -p MemoryMax={memory} {bench} \"$@\" 2>&3; }}; }} 3>&2 2>$work/time; rc=$?;"
+        " cat $work/time; return $rc; }",
         f"export db={database(cijoe)}",
         "[ -s $db ] || { echo \"no TPC-H database $db: run the prepare action\"; exit 1; }",
         f"measure idle sleep {IDLE}",
-        f"measure copy sh -c '{put}' || exit 1",
     ]
+    if queries:
+        lines.append(f"measure copy sh -c '{put}' || exit 1")
     if not usfs:
         lines.append(f"mkdir -p {mnt}/tmp")
     for q in queries:
@@ -249,12 +275,17 @@ def program(cijoe, rung, dev, mnt):
         f"measure readrandom rocks --benchmarks=readrandom --use_existing_db=1 --reads={reads}",
         f"measure fillsync rocks --benchmarks=fillrandom --sync=true --num={synced} {synced_at}",
     ]
+    if usfs:
+        lines += [
+            "buffered() { export XNVME_USFS_APPEND_BUFFER=1; rocks \"$@\"; rc=$?; unset XNVME_USFS_APPEND_BUFFER; return $rc; }",
+            "measure fillbuffered buffered --benchmarks=fillrandom --sync=false --fs_uri=xnvme-usfs://ci --db=/perf/buffered",
+        ]
     return "\n".join(lines) + "\n"
 
 
 def parse(text):
-    """The records of a rung's output: per workload its exit status, seconds and busy CPU seconds, with DuckDB's
-    'Run Time' and db_bench's micros/op and ops/sec where they ran"""
+    """The records of a rung's output: per workload its exit status, seconds, busy CPU seconds and busiest
+    processes, with DuckDB's 'Run Time', db_bench's micros/op and ops/sec and its user and system time where they ran"""
     records, pending = {}, {}
     for line in text.splitlines():
         m = re.match(r"Run Time \(s\): real ([\d.]+) user ([\d.]+) sys ([\d.]+)", line)
@@ -265,10 +296,18 @@ def parse(text):
         if m:
             pending.update(micros_per_op=float(m[2]), ops_per_sec=int(m[3]), operations=int(m[4]))
             continue
+        m = re.match(r"== time user=([\d.]+) sys=([\d.]+)", line)
+        if m:
+            pending.update(user=float(m[1]), sys=float(m[2]))
+            continue
         m = re.match(r"== measured (\S+) rc=(-?\d+) wall=([\d.]+) cpu=([\d.]+)", line)
         if m:
-            records[m[1]] = dict(rc=int(m[2]), wall=float(m[3]), cpu=float(m[4]), **pending)
+            records[m[1]] = dict(rc=int(m[2]), wall=float(m[3]), cpu=float(m[4]), processes=[], **pending)
             pending = {}
+            continue
+        m = re.match(r"== process (\S+) pid=(\d+) comm=(\S+) cpu=([\d.]+)", line)
+        if m and m[1] in records:
+            records[m[1]]["processes"].append(dict(pid=int(m[2]), comm=m[3], cpu=float(m[4])))
     return records
 
 
@@ -302,7 +341,7 @@ def rung(cijoe, name):
         env = f"XNVME_USFS_BACKEND={name} XNVME_USFS_MEMBER={dev}"
         if name == "io_uring_cmd":
             env = f"XNVME_USFS_BACKEND={name} XNVME_USFS_MEMBER={namespace(cijoe, bdf, 'ng')}"
-    if name == "xfs":
+    if name in XFS_RUNGS:
         err, _ = cijoe.run(f"if findmnt -n {mnt} >/dev/null; then umount {mnt}; fi; wipefs -q -a {dev}"
                            f" && mkfs.xfs -f -q {dev} && mkdir -p {mnt} && mount {dev} {mnt} && findmnt {mnt}")
         if err:
@@ -314,7 +353,7 @@ def rung(cijoe, name):
     if not cijoe.put(str(local), SCRIPT):
         log.error(f"could not put {SCRIPT} on the host")
         return errno.EIO
-    run = f"bash {SCRIPT}" if name == "xfs" else f"env {env} test/with-xnvme-usfs.sh bash {SCRIPT}"
+    run = f"bash {SCRIPT}" if name in XFS_RUNGS else f"env {env} test/with-xnvme-usfs.sh bash {SCRIPT}"
     err, state = cijoe.run(f"cd {p['adapters']} && export PATH={p['prefix']}/bin:$PATH TMPDIR=/dev/shm && {run}")
     out = state.output() if state else ""
     (artifacts / f"perf-{name}.txt").write_text(out)
@@ -322,7 +361,7 @@ def rung(cijoe, name):
     _, commit = cijoe.run(f"cat {p['tree']}/COMMIT")
     record = {"rung": name, "commit": commit.output().strip() if commit else "", "workloads": records}
     (artifacts / f"perf-{name}.json").write_text(json.dumps(record, indent=2) + "\n")
-    if name == "xfs":
+    if name in XFS_RUNGS:
         cijoe.run(f"umount {mnt}")
     cijoe.run(f"rm -f {SCRIPT}")
     failed = [w for w, r in records.items() if r["rc"]]
@@ -345,10 +384,14 @@ def figures(record):
     for name in sorted(n for n in w if n.startswith("duckdb-")):
         out[f"{name} s"] = get(name, "real")
         out[f"{name} CPU s"] = get(name, "cpu")
-    for name in ("fillrandom", "readrandom", "fillsync"):
+    for name in ("fillrandom", "fillbuffered", "readrandom", "fillsync"):
+        if name not in w:
+            continue
         n, cpu = get(name, "operations"), get(name, "cpu")
+        own = get(name, "user"), get(name, "sys")
         out[f"{name} ops/s"] = get(name, "ops_per_sec")
         out[f"{name} CPU us/op"] = cpu / n * 1e6 if n and cpu is not None else None
+        out[f"{name} db_bench user+sys us/op"] = sum(own) / n * 1e6 if n and None not in own else None
     return out
 
 
