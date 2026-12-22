@@ -41,7 +41,9 @@ Actions, each a step of workflows/xnvme-usfs-perf.yaml:
            naming the perf.json of an earlier run, the tables give this run's figures relative to that run's
 
 The drive is xnvme_usfs.perf.member, by default the first of xnvme_usfs.guest.members; the runs overwrite it. The
-homi rung needs the HOMI server that xnvme_usfs_homi starts, and the other rungs need it stopped.
+xnvme usfs rungs make their pool with extents of xnvme_usfs.perf.extent_size, by default EXTENT_SIZE, the default of
+mkfs, where the test harness otherwise makes pools of 1 MiB extents. The homi rung needs the HOMI server that
+xnvme_usfs_homi starts, and the other rungs need it stopped.
 
 Retargetable: False
 -------------------
@@ -71,6 +73,7 @@ ROCKSDB_READS = 200_000
 ROCKSDB_CACHE = 64 << 20
 ROCKSDB_MEMORY = "512M"
 SYNCED_NUM = 2000
+EXTENT_SIZE = "64M"
 TOP_PROCESSES = 8
 PROFILE_HZ = 499
 PROFILE_LINES = 20
@@ -374,6 +377,7 @@ def rung(cijoe, name):
     if not cijoe.put(str(local), SCRIPT):
         log.error(f"could not put {SCRIPT} on the host")
         return errno.EIO
+    env += f" XNVME_USFS_EXTENT_SIZE={conf(cijoe, 'extent_size', EXTENT_SIZE)}"
     run = f"bash {SCRIPT}" if name in XFS_RUNGS else f"env {env} test/with-xnvme-usfs.sh bash {SCRIPT}"
     err, state = cijoe.run(f"cd {p['adapters']} && export PATH={p['prefix']}/bin:$PATH TMPDIR=/dev/shm && {run}")
     out = state.output() if state else ""

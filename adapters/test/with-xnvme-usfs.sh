@@ -7,7 +7,7 @@
 # fails if the command fails or the server did not survive it. The pool is the controllers in XNVME_USFS_MEMBER,
 # space-separated, which are overwritten, held by the HOMI server XNVME_USFS_HOMI_ID; or with XNVME_USFS_BACKEND set to
 # one of the kernel's, the namespaces' block or character devices, and no HOMI. XNVME names the xnvme program, else
-# the one in PATH.
+# the one in PATH. XNVME_USFS_EXTENT_SIZE is the pool's extent size, as mkfs takes it, 1M by default.
 #
 #   XNVME_USFS_HOMI_ID=1 XNVME_USFS_MEMBER="0000:01:00.0 0000:02:00.0" test/with-xnvme-usfs.sh ./build/release/test/unittest "test/*"
 set -eu
@@ -27,7 +27,7 @@ if [ -n "${XNVME_USFS_HOMI_ID:-}" ]; then
 fi
 members=""
 for m in $XNVME_USFS_MEMBER; do members="$members --member $m"; done
-"$XNVME" usfs mkfs --pool ci $members $access --extent-size 1M --overwrite >/dev/null
+"$XNVME" usfs mkfs --pool ci $members $access --extent-size "${XNVME_USFS_EXTENT_SIZE:-1M}" --overwrite >/dev/null
 # The front end execs the server, so the pid is the server's
 "$XNVME" usfs serve --pool ci $members $access --socket "$work/ci.sock" 2>"$work/serve.log" &
 pid=$!
