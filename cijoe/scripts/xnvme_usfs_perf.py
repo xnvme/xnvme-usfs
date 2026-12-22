@@ -25,7 +25,9 @@ Every workload is timed, and the host's busy CPU time (user, nice, system, irq, 
 counted over it: on the xnvme usfs rungs it includes 'xnvme usfs serve' and on homi the HOMI server, and the idle
 period gives the rate at which the host is busy without a workload. The workload's own user and system time is
 recorded, and so is the CPU time of each process that runs through the whole workload, such as the servers and the
-kernel's threads, of which the TOP_PROCESSES busiest are listed. The DuckDB build of xnvme_usfs_build runs every
+kernel's threads, of which the TOP_PROCESSES busiest are listed. With xnvme_usfs.perf.profile set, 'perf record' samples
+every CPU of the host during each workload, and the PROFILE_LINES functions with the most samples are listed by
+process, object and symbol; the sampling adds to the time and CPU time measured. The DuckDB build of xnvme_usfs_build runs every
 rung, with the xnvme_usfs extension loaded only where it is used, and the same holds for its db_bench.
 
 Actions, each a step of workflows/xnvme-usfs-perf.yaml:
@@ -70,6 +72,8 @@ ROCKSDB_CACHE = 64 << 20
 ROCKSDB_MEMORY = "512M"
 SYNCED_NUM = 2000
 TOP_PROCESSES = 8
+PROFILE_HZ = 499
+PROFILE_LINES = 20
 SCOPE = "xnvme-usfs-perf"
 SCRIPT = "/dev/shm/xnvme-usfs-perf.sh"
 MARKER = "/run/xnvme-usfs-busy"
@@ -207,6 +211,7 @@ def program(cijoe, rung, dev, mnt):
     cache = int(conf(cijoe, "rocksdb_cache", ROCKSDB_CACHE))
     memory = str(conf(cijoe, "rocksdb_memory", ROCKSDB_MEMORY))
     synced = int(conf(cijoe, "synced_num", SYNCED_NUM))
+    profile = str(conf(cijoe, "profile", "")).lower() not in ("", "0", "false")
     usfs = rung not in XFS_RUNGS
     if usfs:
         attach, tmp, put = "LOAD xnvme_usfs;\nATTACH 'xnvme-usfs://ci/tpch.db' AS t;", "xnvme-usfs://ci/tmp", (
@@ -242,12 +247,21 @@ def program(cijoe, rung, dev, mnt):
         " if (d > 0) {c=$0; sub(/^[^ ]+ [^ ]+ /, \"\", c); gsub(/ /, \"_\", c);"
         " printf \"%.3f == process %s pid=%s comm=%s cpu=%.3f\\n\", d, l, $1, c, d}}' $work/p0 $work/p1"
         f" | sort -g -r | head -n {TOP_PROCESSES} | cut -d' ' -f2-; }}",
+        # With profile, a 'perf record' of every CPU over the workload, and its functions with the most samples
+        "profile_start() { :; }",
+        "profile_stop() { :; }",
+        *([
+            f"profile_start() {{ perf record -a -F {PROFILE_HZ} -q -o $work/perf.data -- sleep 86400 & pr=$!; sleep 1; }}",
+            "profile_stop() { kill -TERM $pr; wait $pr; perf report -i $work/perf.data --stdio --no-children"
+            " --sort pid,dso,sym 2>/dev/null | grep -E '^ +[0-9.]+%' | head -n " + str(PROFILE_LINES)
+            + " | sed \"s/^ */== profile $1 /\"; rm -f $work/perf.data; }",
+        ] if profile else []),
         # Every workload's line: its label, exit status, seconds and the host's busy CPU seconds
-        "measure() { l=$1; shift; procs > $work/p0; c0=$(busy); t0=$(date +%s.%N); \"$@\"; rc=$?; c1=$(busy);"
-        " t1=$(date +%s.%N); procs > $work/p1;"
+        "measure() { l=$1; shift; procs > $work/p0; profile_start; c0=$(busy); t0=$(date +%s.%N); \"$@\"; rc=$?;"
+        " c1=$(busy); t1=$(date +%s.%N); procs > $work/p1;"
         " awk -v l=$l -v rc=$rc -v t0=$t0 -v t1=$t1 -v c0=$c0 -v c1=$c1 -v clk=$CLK"
         " 'BEGIN{printf \"== measured %s rc=%d wall=%.3f cpu=%.3f\\n\", l, rc, t1 - t0, (c1 - c0) / clk}'; top $l;"
-        " return $rc; }",
+        " profile_stop $l; return $rc; }",
         "query() { " + drop_db + f"; {scope} -p MemoryMax={gib + HEADROOM_GIB}G build/release/duckdb -init /dev/null"
         " -c \".read $1\" > $work/out 2>&1; rc=$?; grep '^Run Time' $work/out; [ $rc = 0 ] || tail -n 5 $work/out;"
         " return $rc; }",
@@ -255,6 +269,8 @@ def program(cijoe, rung, dev, mnt):
         "TIMEFORMAT='== time user=%U sys=%S'",
         f"rocks() {{ {{ time {{ {scope} -p MemoryMax={memory} {bench} \"$@\" 2>&3; }}; }} 3>&2 2>$work/time; rc=$?;"
         " cat $work/time; return $rc; }",
+        *(["command -v perf >/dev/null || { echo 'xnvme_usfs.perf.profile is set and the host has no perf'; exit 1; }"]
+          if profile else []),
         f"export db={database(cijoe)}",
         "[ -s $db ] || { echo \"no TPC-H database $db: run the prepare action\"; exit 1; }",
         f"measure idle sleep {IDLE}",
@@ -285,7 +301,8 @@ def program(cijoe, rung, dev, mnt):
 
 def parse(text):
     """The records of a rung's output: per workload its exit status, seconds, busy CPU seconds and busiest
-    processes, with DuckDB's 'Run Time', db_bench's micros/op and ops/sec and its user and system time where they ran"""
+    processes, with DuckDB's 'Run Time', db_bench's micros/op and ops/sec and its user and system time where they ran,
+    and the profile where xnvme_usfs.perf.profile is set"""
     records, pending = {}, {}
     for line in text.splitlines():
         m = re.match(r"Run Time \(s\): real ([\d.]+) user ([\d.]+) sys ([\d.]+)", line)
@@ -308,6 +325,10 @@ def parse(text):
         m = re.match(r"== process (\S+) pid=(\d+) comm=(\S+) cpu=([\d.]+)", line)
         if m and m[1] in records:
             records[m[1]]["processes"].append(dict(pid=int(m[2]), comm=m[3], cpu=float(m[4])))
+            continue
+        m = re.match(r"== profile (\S+) +([\d.]+)% +(.*)", line)
+        if m and m[1] in records:
+            records[m[1]].setdefault("profile", []).append(dict(percent=float(m[2]), where=m[3].strip()))
     return records
 
 
