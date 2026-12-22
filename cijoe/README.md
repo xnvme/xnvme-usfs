@@ -74,7 +74,29 @@ The workflow `xnvme-usfs-trace` runs the trace suite alone in the same guest
 and builds the table of I/O patterns from the trace.
 
 Neither workflow runs the test suites of the file system itself. Those are
-`tests/test_fs.py`, described in the next section.
+`tests/test_fs.py`, described in a later section.
+
+## The workflow xnvme-usfs-perf
+
+The workflow `xnvme-usfs-perf` compares xnvme usfs's backends with XFS on
+one drive of a lab host, in about 15 minutes. It runs the same DuckDB and
+RocksDB workloads four times: on xnvme usfs through HOMI and uPCIe, through
+io_uring_cmd, and through io_uring, then on XFS without xnvme usfs. For each
+workload it records the time and the CPU time that the whole host was busy
+for, which includes the server of xnvme usfs and the HOMI server. The step
+`report` writes the figures to `artifacts/perf.md` and `artifacts/perf.json`.
+The script `scripts/xnvme_usfs_perf.py` describes the workloads.
+
+`configs/perf-host.toml` describes the host from environment variables:
+
+    XNVME_USFS_PERF_HOST=<address> XNVME_USFS_PERF_MEMBER=0000:01:00.0 \
+      cijoe workflows/xnvme-usfs-perf.yaml -c configs/perf-host.toml -o cijoe-output-perf
+
+The drive is overwritten. To compare two builds, for instance before and
+after an update of xNVMe, run the workflow for each, and set
+`XNVME_USFS_PERF_BASELINE` to the first run's `artifacts/perf.json` for the
+second run. The second run's `perf.md` then gives each figure relative to
+the first run's.
 
 ## tests/test_fs.py
 
