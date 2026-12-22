@@ -115,6 +115,7 @@ private:
 	const uint8_t *end;
 };
 
+//! The CRC-32 of zlib and of GPT, of the 'n' bytes at 'data', continuing from 'crc', the CRC of the bytes before them.
 uint32_t Crc32(const uint8_t *data, size_t n, uint32_t crc = 0);
 
 } // namespace xnvme_usfs
