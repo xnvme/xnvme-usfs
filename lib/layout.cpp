@@ -9,6 +9,7 @@
 #include "wire.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -58,13 +59,36 @@ void Fail(int code, const char *fmt, ...) {
 	throw Error(code, buf);
 }
 
-uint32_t Crc32(const uint8_t *data, size_t n, uint32_t crc) {
-	crc = ~crc;
-	for (size_t i = 0; i < n; i++) {
-		crc ^= data[i];
+//! Slice-by-8 tables of the reflected polynomial 0xEDB88320: TABLES[0][b] is the CRC of the byte b, and TABLES[k][b]
+//! that of b followed by k zero bytes, so eight bytes take eight lookups instead of 64 shifts
+static constexpr std::array<std::array<uint32_t, 256>, 8> TABLES = [] {
+	std::array<std::array<uint32_t, 256>, 8> t {};
+	for (uint32_t b = 0; b < 256; b++) {
+		uint32_t crc = b;
 		for (int k = 0; k < 8; k++) {
 			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
 		}
+		t[0][b] = crc;
+	}
+	for (uint32_t b = 0; b < 256; b++) {
+		for (size_t k = 1; k < 8; k++) {
+			t[k][b] = (t[k - 1][b] >> 8) ^ t[0][t[k - 1][b] & 0xff];
+		}
+	}
+	return t;
+}();
+
+uint32_t Crc32(const uint8_t *data, size_t n, uint32_t crc) {
+	crc = ~crc;
+	for (; n >= 8; data += 8, n -= 8) {
+		uint32_t lo = crc ^ (uint32_t(data[0]) | uint32_t(data[1]) << 8 | uint32_t(data[2]) << 16 |
+		                     uint32_t(data[3]) << 24);
+		uint32_t hi = uint32_t(data[4]) | uint32_t(data[5]) << 8 | uint32_t(data[6]) << 16 | uint32_t(data[7]) << 24;
+		crc = TABLES[7][lo & 0xff] ^ TABLES[6][(lo >> 8) & 0xff] ^ TABLES[5][(lo >> 16) & 0xff] ^ TABLES[4][lo >> 24] ^
+		      TABLES[3][hi & 0xff] ^ TABLES[2][(hi >> 8) & 0xff] ^ TABLES[1][(hi >> 16) & 0xff] ^ TABLES[0][hi >> 24];
+	}
+	for (; n; data++, n--) {
+		crc = (crc >> 8) ^ TABLES[0][(crc ^ *data) & 0xff];
 	}
 	return ~crc;
 }
