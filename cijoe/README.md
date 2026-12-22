@@ -79,11 +79,13 @@ Neither workflow runs the test suites of the file system itself. Those are
 ## The workflow xnvme-usfs-perf
 
 The workflow `xnvme-usfs-perf` compares xnvme usfs's backends with XFS on
-one drive of a lab host, in about 15 minutes. It runs the same DuckDB and
+one drive of a lab host, in about 20 minutes. It runs the same DuckDB and
 RocksDB workloads four times: on xnvme usfs through HOMI and uPCIe, through
-io_uring_cmd, and through io_uring, then on XFS without xnvme usfs. For each
-workload it records the time and the CPU time that the whole host was busy
-for, which includes the server of xnvme usfs and the HOMI server. The step
+io_uring_cmd, and through io_uring, then on XFS without xnvme usfs. It then
+runs the RocksDB workloads on XFS with O_DIRECT, since DuckDB has no setting
+for it. For each workload it records the time, the CPU time that the whole
+host was busy for, which includes the server of xnvme usfs and the HOMI
+server, and the CPU time of the processes that were busiest. The step
 `report` writes the figures to `artifacts/perf.md` and `artifacts/perf.json`.
 The script `scripts/xnvme_usfs_perf.py` describes the workloads.
 
