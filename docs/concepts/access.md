@@ -99,15 +99,14 @@ the end of a file, because the server clears leased extents and a truncate
 clears the rest of the extent it cuts. xnvme usfs therefore fills the stage with
 zeros past the end of the file and does not read those bytes from the drive.
 
-When `XNVME_USFS_APPEND_BUFFER` is set to a value other than the empty string or
-`0`, an append smaller than one command remains in the stage and is not
-written immediately. xnvme usfs writes the stage at a sync, at a truncate, at
-the close of the file, at a write other than an append that reaches the block
-containing the end of the file, and when the stage is full. A read of the
-buffered bytes returns them from the stage. The buffered appends are lost when
-the process dies. `xnvme_usfs_close()` returns the error of writing them when
-that write fails. An append of the size of one command or larger is written
-when it is submitted.
+Unless `XNVME_USFS_APPEND_BUFFER` is set to `0`, an append smaller than one
+command remains in the stage and is not written immediately. xnvme usfs writes
+the stage at a sync, at a truncate, at the close of the file, at a write other
+than an append that reaches the block containing the end of the file, and when
+the stage is full. A read of the buffered bytes returns them from the stage.
+The buffered appends are lost when the process dies. `xnvme_usfs_close()`
+returns the error of writing them when that write fails. An append of the size
+of one command or larger is written when it is submitted.
 
 ## Direct reads and DMA memory
 

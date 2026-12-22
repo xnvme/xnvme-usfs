@@ -433,7 +433,7 @@ the write to complete. The call leases the extents that the write needs from
 the server, and returns `nbytes`. A lease fails with `-ENOSPC` when the pool
 has too few free extents.
 
-When `XNVME_USFS_APPEND_BUFFER` is set, the library keeps an append that is
+Unless `XNVME_USFS_APPEND_BUFFER` is `0`, the library keeps an append that is
 shorter than one command in memory and sends no write command for it.
 `xnvme_usfs_fsync()`, `xnvme_usfs_ftruncate()` or `xnvme_usfs_close()` writes the
 appends held in memory.
@@ -520,8 +520,8 @@ returns, so the caller may reuse `buf` when the call has returned.
 
 The library copies an append that does not start and end on block boundaries
 into a buffer of the file. The library writes that buffer to the drives
-before the call returns, unless `XNVME_USFS_APPEND_BUFFER` is set and the
-append is shorter than one command. The call leases the extents that a write
+before the call returns, unless the append is shorter than one command and
+`XNVME_USFS_APPEND_BUFFER` is not `0`. The call leases the extents that a write
 needs before it returns. When a request cannot be started, the request is
 done, and `xnvme_usfs_wait()` returns the error.
 

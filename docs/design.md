@@ -276,13 +276,13 @@ and the appends after it are kept in DMA memory of the size of one command,
 called the stage. An append is copied once, into the stage, and written from
 the stage.
 
-With `XNVME_USFS_APPEND_BUFFER` set, a file keeps appends smaller than one
+Unless `XNVME_USFS_APPEND_BUFFER` is `0`, a file keeps appends smaller than one
 command in the stage and serves reads of them from the stage. The file writes
 the staged appends as one command at a sync, a truncate, the file's close, a
-write that reaches the block holding the file's end, or when the stage is
-full. An append of one command or more is written when it is made. Buffering
-issues fewer commands. A process that exits or crashes loses the appends in
-the stage, and a failure to write them is reported by the handle's close.
+write that reaches the block holding the file's end, or when the stage is full.
+An append of one command or more is written when it is made. Buffering issues
+fewer commands. A process that exits or crashes loses the appends in the stage,
+and a failure to write them is reported by the handle's close.
 
 ## I/O
 
@@ -437,12 +437,12 @@ blocks also needs md's geometry, and both XFS and md may move blocks.
 
 ## Small appends and the page cache
 
-xnvme usfs does direct I/O: every read and every write goes to the drive unless
-the append buffer is enabled. An engine on a kernel file system uses the page
-cache by default, and the page cache hides the drive's latency from the
-engine. An engine that relies on the page cache does not cache that data
-itself. On xnvme usfs the choice is explicit: the file layer buffers appends
-when asked to, and otherwise does not.
+xnvme usfs does direct I/O: every read and every write goes to the drive,
+except the appends that the append buffer holds. An engine on a kernel file
+system uses the page cache by default, and the page cache hides the drive's
+latency from the engine. An engine that relies on the page cache does not cache
+that data itself. On xnvme usfs the file layer buffers appends by default, and
+`XNVME_USFS_APPEND_BUFFER=0` turns the buffering off.
 
 The engines append to their logs in records that can be much smaller than a
 block. A kernel file system copies such an append into its page cache and
@@ -462,20 +462,23 @@ holds it, so a block is written once per record until it is full. Buffering
 until a sync writes each block once.
 
 For writes, xnvme usfs offers the one part of a page cache that a log needs.
-With `XNVME_USFS_APPEND_BUFFER`, a file keeps its appends in memory and writes
-them at a sync, a truncate, the file's close, a write that reaches the block
-holding the file's end, or once they fill one command. Reads of the buffered
-appends are served from memory. Writes below the block holding the file's end
-go to the drive directly. An append of one command or more is written when it
-is made. The buffer has the size of one command, so that writing the buffer
-out is a single write.
+By default, a file keeps its appends in memory and writes them at a sync, a
+truncate, the file's close, a write that reaches the block holding the file's
+end, or once they fill one command. Reads of the buffered appends are served
+from memory. Writes below the block holding the file's end go to the drive
+directly. An append of one command or more is written when it is made. The
+buffer has the size of one command, so that writing the buffer out is a single
+write.
 
 The append buffer keeps the engine's durability at a sync, as the page cache
 does. It differs from the page cache in one respect: a process that exits or
 crashes loses what it buffered, where the kernel would still write the pages
-back. That is why the buffer is off by default. The append buffer caches
-nothing for reads. An engine's own cache, RocksDB's block cache or DuckDB's
-buffer pool, serves those.
+back. The buffer is on by default, because an engine on a kernel file system
+gets the same deferral of its appends from the page cache. An engine that must
+not lose an append when its process crashes syncs it, or runs with
+`XNVME_USFS_APPEND_BUFFER=0`. The append buffer caches nothing for reads. An
+engine's own cache, RocksDB's block cache or DuckDB's buffer pool, serves
+those.
 
 ## Memory and peer-to-peer
 

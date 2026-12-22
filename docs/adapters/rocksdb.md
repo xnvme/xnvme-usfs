@@ -102,14 +102,14 @@ the file's size with `xnvme_usfs_pwrite()`. RocksDB's `Flush()` does nothing.
 
 ```{literalinclude} ../../adapters/rocksdb/xnvme_usfs_rocksdb.cc
 :language: c++
-:start-at: // Like a page cache, XNVME_USFS_APPEND_BUFFER
+:start-at: // Like a page cache, the append buffer
 :end-before: IOStatus Close(const IOOptions &, IODebugContext *) override {
 :dedent:
 :tab-width: 4
 ```
 
-With `XNVME_USFS_APPEND_BUFFER` set, appends smaller than one command stay in
-memory after RocksDB's `Flush()`, until `Sync()` or the file's close. A
+Unless `XNVME_USFS_APPEND_BUFFER` is `0`, appends smaller than one command stay
+in memory after RocksDB's `Flush()`, until `Sync()` or the file's close. A
 directory's `Fsync()` does nothing, since a commit, a rename and a removal
 each write the pool's table before they return.
 

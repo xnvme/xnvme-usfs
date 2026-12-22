@@ -270,11 +270,10 @@ including `xnvme usfs serve`:
 creates a session with `xnvme_usfs_connect()`:
 
 `XNVME_USFS_APPEND_BUFFER`
-: When the variable is set to a value other than the empty string or `0`, a
-  file keeps appends that are smaller than one command in memory. The library
-  writes them at a sync, at a truncate, at the close of the file, or when the
-  buffer is full. A process that terminates before that loses the appends
-  held in memory.
+: Unless the variable is set to `0`, a file keeps appends that are smaller than
+  one command in memory. The library writes them at a sync, at a truncate, at
+  the close of the file, or when the buffer is full. A process that terminates
+  before that loses the appends held in memory.
 
 `XNVME_USFS_STATS`
 : The path of a file to which each session appends statistics, every second

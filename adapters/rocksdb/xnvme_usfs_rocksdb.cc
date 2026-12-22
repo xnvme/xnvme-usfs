@@ -230,7 +230,7 @@ public:
 			return IOStatus::OK();
 		});
 	}
-	// Like a page cache, XNVME_USFS_APPEND_BUFFER holds appends past RocksDB's flush, until a sync or the close
+	// Like a page cache, the append buffer of xnvme usfs holds appends past RocksDB's flush, until a sync or the close
 	IOStatus Flush(const IOOptions &, IODebugContext *) override {
 		return IOStatus::OK();
 	}

@@ -181,8 +181,8 @@ xnvme_usfs_size(struct xnvme_usfs_file *f);
 ssize_t
 xnvme_usfs_pread(struct xnvme_usfs_file *f, void *buf, uint64_t nbytes, uint64_t offset);
 /**
- * Writes the 'nbytes' bytes of 'buf' to the file at 'offset', and waits for them; where
- * XNVME_USFS_APPEND_BUFFER is set, an append shorter than a command is held in memory instead, for
+ * Writes the 'nbytes' bytes of 'buf' to the file at 'offset', and waits for them; unless
+ * XNVME_USFS_APPEND_BUFFER is 0, an append shorter than a command is held in memory instead, for
  * xnvme_usfs_fsync() or xnvme_usfs_close() to write
  *
  * @param f The file
