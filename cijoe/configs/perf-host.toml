@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Simon A. F. Lund <os@safl.dk>
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# A lab host for workflows/xnvme-usfs-perf.yaml: root logs in over ssh by key, and the drive XNVME_USFS_PERF_MEMBER,
+# a PCI address, is bound to vfio-pci and may be overwritten. A host whose boot serves HOMI and pools from the drive
+# needs xnvme_usfs.lab.units too, in a config given after this one; xnvme_usfs_homi describes the keys.
+[cijoe.transport.lab]
+username = "root"
+hostname = "{{ local.env.XNVME_USFS_PERF_HOST }}"
+
+[xnvme_usfs]
+# Where xnvme_usfs_build builds on the host. It must have room for a DuckDB build and a RocksDB build.
+tree = "{{ local.env.get('XNVME_USFS_TREE', '/dev/shm/xnvme-usfs-perf') }}"
+
+[xnvme_usfs.source]
+# The xNVMe checkout to build. It must be at the commit of safl/xnvme's wip that
+# .github/workflows/verify-emulated.yml pins.
+xnvme = "{{ local.env.get('XNVME_USFS_XNVME', local.env.HOME + '/git/xnvme') }}"
+
+[xnvme_usfs.build]
+targets = "release rocksdb-release"
+
+[xnvme_usfs.lab]
+marker = "/run/xnvme-usfs-busy"
+# The TPC-H databases that the prepare action generates, one per DuckDB build and scale factor, off the drive measured
+tpch = "{{ local.env.get('XNVME_USFS_TPCH', '/var/tmp/xnvme-usfs-tpch') }}"
+
+[xnvme_usfs.guest]
+homi_id = "{{ local.env.get('XNVME_USFS_HOMI_ID', '1') }}"
+# A client thread's queue takes 4.5 to 8 MiB of the heap
+homi_heap = 1073741824
+members = ["{{ local.env.XNVME_USFS_PERF_MEMBER }}"]
+
+[xnvme_usfs.perf]
+# Every figure of xnvme_usfs_perf's defaults can be set here: sf, queries, memory_limit, threads, rocksdb_num,
+# rocksdb_reads, rocksdb_cache, rocksdb_memory and synced_num. baseline names an earlier run's perf.json.
+baseline = "{{ local.env.get('XNVME_USFS_PERF_BASELINE', '') }}"
