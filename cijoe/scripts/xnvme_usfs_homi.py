@@ -11,7 +11,8 @@ reports every controller up. Stopping signals it and prints its log, so a failin
 On a host whose boot brings HOMI up, xnvme_usfs.lab.units.prefix names where its units' binaries are installed, and
 the server is the host's xnvme-homi@ID.service instead, configured by /etc/xnvme/homi-ID.conf, when that holds
 every member; starting and stopping are systemctl's, and the pidfile names its main process all the same. A run on
-more drives than the unit holds starts 'xnvme homi serve' itself as above, while the unit is stopped.
+more drives than the unit holds starts 'xnvme homi serve' itself as above, while the unit is stopped, and so does a
+run with xnvme_usfs.lab.units.homi false, for a host whose unit runs a HOMI server of another xNVMe than the build's.
 
 Retargetable: False
 -------------------
@@ -107,7 +108,7 @@ def main(args, cijoe):
             return errno.EBUSY
 
     held = False
-    if u:
+    if u and cijoe.getconf("xnvme_usfs.lab.units.homi", True):
         conf = f"/etc/xnvme/homi-{homi_id}.conf"
         err, _ = cijoe.run(f"for m in {members}; do grep -q \"^HOMI_DEVICES=.*$m\" {conf}"
                            f" || {{ echo \"$m is not held by {conf}; serving them without the unit\"; exit 1; }}; done")
