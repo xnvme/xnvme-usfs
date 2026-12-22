@@ -94,9 +94,8 @@ contains bytes of the file. After that, xnvme usfs copies an append that does
 not start and end on block boundaries into the stage and writes the stage as
 whole blocks, without a read before each write. The write of the stage
 completes before the append returns and runs under the file's lock, so two
-appends to one block reach the drive in order. The drive contains zeros past
-the end of a file, because the server clears leased extents and a truncate
-clears the rest of the extent it cuts. xnvme usfs therefore fills the stage with
+appends to one block reach the drive in order. The drive may hold what an
+earlier file wrote past the end of a file, so xnvme usfs fills the stage with
 zeros past the end of the file and does not read those bytes from the drive.
 
 Unless `XNVME_USFS_APPEND_BUFFER` is set to `0`, an append smaller than one

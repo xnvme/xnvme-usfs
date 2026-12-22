@@ -404,19 +404,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		if (count == 0 || count > MAX_LEASE) {
 			Fail(EINVAL, "xnvme usfs: a lease is 1 to %u extents", MAX_LEASE);
 		}
+		// A leased extent still holds the data of the file that had it before. The client zeroes the parts of it that
+		// become part of the file without being written, see File::LeaseTo and File::ZeroRange.
 		auto got = Allocate(count);
-		// A leased extent still holds the data of the file that had it before. The server zeroes it, so that a range of
-		// the file that nothing wrote reads as zeros, as POSIX requires, and no file reads another file's data
-		try {
-			for (auto e : got) {
-				pool->GetMember(ExtentMember(e)).Zero(ExtentOffset(sb, e), sb.extent_size);
-			}
-		} catch (Error &) {
-			for (auto e : got) {
-				Release(e);
-			}
-			throw;
-		}
 		file->extents.insert(file->extents.end(), got.begin(), got.end());
 		w.U64s(got);
 		note = Format("lease '%s' %u -> extents %zu", file->name.c_str(), count, file->extents.size());

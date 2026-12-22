@@ -87,6 +87,23 @@ list_all(struct xnvme_usfs_session *s, const char *dir, uint32_t max, char *name
 	return (int)offset;
 }
 
+/**
+ * Whether the 'n' bytes of 'f' at 'offset' read back in full as zeros
+ */
+static int
+reads_zeros(struct xnvme_usfs_file *f, uint64_t offset, size_t n)
+{
+	unsigned char *buf = malloc(n);
+	int zeros = buf && xnvme_usfs_pread(f, buf, n, offset) == (ssize_t)n;
+
+	for (size_t i = 0; zeros && i < n; i++) {
+		zeros = buf[i] == 0;
+	}
+	free(buf);
+
+	return zeros;
+}
+
 static pthread_key_t g_exit_key;
 static int g_exit_checked;
 
@@ -140,6 +157,42 @@ main(int argc, char **argv)
 		return 1;
 	}
 	CHECK(s != NULL);
+
+	// A removed file's extents still hold its bytes, and the server leases them as they are. The
+	// allocator leases the lowest free extents, so on this pool "capi/new" gets the extents of
+	// "capi/old", and reads zeros wherever it did not write: a gap that a write past its end
+	// skipped, a size a truncate grew it to, a range a truncate cut and grew again, and extents
+	// leased for a write below a size a truncate set past its extents
+	{
+		size_t span = 8 * MIB;
+		unsigned char *old = malloc(span);
+		struct xnvme_usfs_file *o = NULL, *g = NULL;
+
+		memset(old, 0xa5, span);
+		CHECK(xnvme_usfs_open(s, "capi/old", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &o) == 0);
+		CHECK(o && xnvme_usfs_pwrite(o, old, span, 0) == (ssize_t)span);
+		CHECK(o && xnvme_usfs_fsync(o) == 0);
+		CHECK(o && xnvme_usfs_close(o) == 0);
+		CHECK(xnvme_usfs_remove(s, "capi/old") == 0);
+		CHECK(xnvme_usfs_open(s, "capi/new", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &g) == 0);
+		if (g) {
+			CHECK(xnvme_usfs_pwrite(g, "x", 1, 3 * MIB + 5) == 1);
+			CHECK(reads_zeros(g, 0, 3 * MIB + 5));
+			CHECK(xnvme_usfs_ftruncate(g, 4 * MIB) == 0);
+			CHECK(reads_zeros(g, 3 * MIB + 6, MIB - 6));
+			CHECK(xnvme_usfs_pwrite(g, old, MIB, MIB) == MIB);
+			CHECK(xnvme_usfs_ftruncate(g, MIB + 7) == 0);
+			CHECK(xnvme_usfs_ftruncate(g, 2 * MIB) == 0);
+			CHECK(reads_zeros(g, MIB + 7, MIB - 7));
+			CHECK(xnvme_usfs_ftruncate(g, 8 * MIB) == 0);
+			CHECK(xnvme_usfs_pwrite(g, "y", 1, 7 * MIB) == 1);
+			CHECK(reads_zeros(g, 2 * MIB, 5 * MIB));
+			CHECK(reads_zeros(g, 7 * MIB + 1, MIB - 1));
+			CHECK(xnvme_usfs_close(g) == 0);
+		}
+		CHECK(xnvme_usfs_remove(s, "capi/new") == 0);
+		free(old);
+	}
 
 	// A file that does not exist is an error unless created, and leaves no file
 	f = (struct xnvme_usfs_file *)s;

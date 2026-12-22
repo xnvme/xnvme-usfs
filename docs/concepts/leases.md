@@ -124,12 +124,12 @@ not write the table, and the server does not write the table when it stops.
 ## Truncate
 
 `xnvme_usfs_ftruncate()` first writes the appends that the file buffers in
-memory. When the new size is smaller than the old size and lies inside an
-extent of the file, not on an extent boundary, `xnvme_usfs_ftruncate()` writes
-zeros from the new size to the end of that extent or to the old size,
-whichever comes first. A later write past the new end therefore leaves zeros
-between the new end and the range written. `xnvme_usfs_ftruncate()` then sends
-`TRUNCATE` and removes the extents past the new size from the client's map.
+memory. When the new size is larger than the old size,
+`xnvme_usfs_ftruncate()` writes zeros from the old size to the new size, as
+far as the file's extents reach. When the new size is smaller, it writes
+nothing: a later write past the new end writes zeros between the end and the
+range written. `xnvme_usfs_ftruncate()` then sends `TRUNCATE` and removes the
+extents past the new size from the client's map.
 
 The server removes the same extents from its copy of the map, sets the size,
 and reduces the durable size to the new size when the durable size is larger.

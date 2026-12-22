@@ -44,11 +44,14 @@ a file are therefore on consecutive members, and a file of N or more extents
 has extents on all N members. A lease of more extents than the pool has free
 fails with `ENOSPC` and allocates none.
 
-Before the server answers a lease, it clears every allocated extent with the
-NVMe Write Zeroes command. Where that command fails, the server writes zeros
-instead. A range of a file that was never written therefore reads as zeros,
-and a file never reads the data that an earlier file wrote to the extent. When
-clearing fails, the server frees the allocated extents and the lease fails.
+The server leases an extent without clearing it, so the extent holds what an
+earlier file wrote there. The library writes zeros over the bytes of a file
+below its size that the file did not write, when they become part of the
+file: at a write that starts past the end of the file, at a truncate that
+makes the file larger, and at a lease of extents for a range below the size.
+It uses the NVMe Write Zeroes command for whole blocks, and writes zeros where
+that command fails. A range of a file that was never written therefore reads
+as zeros.
 
 ## Requests over several members
 

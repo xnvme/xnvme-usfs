@@ -92,8 +92,12 @@ public:
 private:
 	//! Submit without tracing it, for Read and Write, which trace themselves.
 	void Start(Request &r);
-	//! Called under 'lock'.
+	//! Leases extents up to 'end', and zeroes the part of the new extents below 'size', which a truncate grew the file
+	//! to: a leased extent holds what an earlier file wrote. Called under 'lock'.
 	void LeaseTo(uint64_t end);
+	//! Writes zeros over the bytes from 'from' to 'to' that lie in the file's extents, and waits for the writes; the
+	//! whole blocks with Write Zeroes where the controller has it. Called under 'lock'.
+	void ZeroRange(uint64_t from, uint64_t to);
 	//! Whether an append of 'nbytes' stays in the stage until a sync instead of being written at once: unless
 	//! XNVME_USFS_APPEND_BUFFER is 0, and only where the append is smaller than one command.
 	bool Held(uint64_t nbytes) const;
