@@ -158,7 +158,7 @@ public:
 		return chunk;
 	}
 	//! Reaps what has completed on the calling thread's queues, without waiting.
-	void Poke();
+	void Reap();
 	//! Waits for everything the calling thread started on this member, and fails if any of it failed.
 	void Finish(int cls = FINISH_CLASS);
 

@@ -168,7 +168,7 @@ void File::Start(Request &r) {
 		}
 		// xNVMe's upcie queues hold a command until polled, so polling here starts the commands before the caller waits
 		for (auto m : r.members) {
-			m->Poke();
+			m->Reap();
 		}
 	} catch (Error &err) {
 		// The commands already started write into the caller's buffer, so they must complete before the request does
@@ -235,7 +235,7 @@ void File::LoadStage() {
 		    WaitClass(bs),
 		    [](void *arg) {
 			    auto t = static_cast<Tail *>(arg);
-			    t->m->Poke();
+			    t->m->Reap();
 			    return !t->c->outstanding;
 		    },
 		    &tail);
@@ -301,7 +301,7 @@ void File::WriteStage() {
 	    [](void *arg) {
 		    auto l = static_cast<Landing *>(arg);
 		    for (auto m : *l->used) {
-			    m->Poke();
+			    m->Reap();
 		    }
 		    return !l->c->outstanding;
 	    },
@@ -333,7 +333,7 @@ bool Poll(Request &r) {
 		if (r.done) {
 			break;
 		}
-		m->Poke();
+		m->Reap();
 	}
 	return r.done;
 }

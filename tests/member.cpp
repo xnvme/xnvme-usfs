@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
 		Completion c;
 		m.BeginRead(block.data(), block.size(), m.Size(), &c);
 		while (c.outstanding) {
-			m.Poke();
+			m.Reap();
 		}
 		// The controller refuses it with an NVMe status; a block device moves no bytes
 		if (c.status != EIO ||
