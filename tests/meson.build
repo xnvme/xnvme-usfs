@@ -42,6 +42,17 @@ test(
 )
 
 test(
+  'usfs, pace',
+  executable(
+    'xnvme-test-usfs-pace',
+    'pace.cpp',
+    include_directories: [fs_inc, fs_core_inc],
+    link_with: fs_core,
+    dependencies: [xnvme_dep, thread_dep],
+  ),
+)
+
+test(
   'usfs, exports',
   python3,
   args: [files('exports.py'), find_program('nm').full_path(), fs_lib],

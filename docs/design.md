@@ -367,7 +367,11 @@ request that is not done at the first poll sleeps for half of the average of
 its class before the thread polls again, as the kernel's hybrid polling
 sleeps before it polls. A thread that reads therefore does not occupy its
 core for the whole wait on the drive. Flushes, and the writes of a stage,
-wait the same way with averages of their own. `XNVME_USFS_POLL_MODE=spin` makes
+wait the same way with averages of their own. For a class whose waits take
+250 microseconds or more at the 10th percentile, mostly flushes, the thread
+sleeps instead for that percentile less the time it takes to wake, when that
+is longer. A flush varies little in duration, so the thread then polls for a
+small part of it. `XNVME_USFS_POLL_MODE=spin` makes
 every wait poll without sleeping, which uses more CPU time per request.
 
 Polling on the kernel backends does not use what the kernel offers there. The

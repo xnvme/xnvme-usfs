@@ -262,7 +262,9 @@ including `xnvme usfs serve`:
 `XNVME_USFS_POLL_MODE`
 : How a thread waits for its commands to complete. With `paced`, the default,
   the thread first sleeps for half of the mean duration of its earlier waits
-  for requests of a similar size, and then polls. With `spin`, the thread
+  for requests of a similar size, or for waits of 250 microseconds or more,
+  such as flushes, up to the 10th percentile of their duration, and then
+  polls. With `spin`, the thread
   polls for the whole wait. With any other value, the call that waits fails
   with `EINVAL`.
 
