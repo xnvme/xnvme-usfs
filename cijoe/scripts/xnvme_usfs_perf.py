@@ -6,11 +6,13 @@ xnvme_usfs_perf: a short comparison of xnvme usfs's backends and XFS on one driv
 
 The same DuckDB and RocksDB workloads, small enough for a run of minutes, on one drive reached four ways, the rungs:
 
-  homi          xnvme usfs through HOMI and uPCIe, the drive on vfio-pci
-  io_uring_cmd  xnvme usfs passing NVMe commands through the namespace's character device, the drive on nvme
-  io_uring      xnvme usfs on the namespace's block device, through the page cache
-  xfs           DuckDB and RocksDB on XFS on the namespace, without xnvme usfs
-  xfs_direct    RocksDB on XFS with O_DIRECT for its reads, flushes and compactions; DuckDB has no such setting
+  homi                xnvme usfs through HOMI and uPCIe, the drive on vfio-pci
+  homi_cache          homi, with the server's cache of xnvme_usfs.perf.cache_size, CACHE_SIZE by default
+  io_uring_cmd        xnvme usfs passing NVMe commands through the namespace's character device, the drive on nvme
+  io_uring_cmd_cache  io_uring_cmd, with the server's cache as on homi_cache
+  io_uring            xnvme usfs on the namespace's block device, through the page cache
+  xfs                 DuckDB and RocksDB on XFS on the namespace, without xnvme usfs
+  xfs_direct          RocksDB on XFS with O_DIRECT for its reads, flushes and compactions; DuckDB has no such setting
 
 Each rung runs, in this order: an idle period of IDLE seconds; TPC-H queries at scale factor xnvme_usfs.perf.sf, one
 DuckDB process per query, each query once, cold, with DuckDB's memory_limit at xnvme_usfs.perf.memory_limit GiB and its
@@ -19,7 +21,9 @@ readrandom of that database; fillrandom with a sync after every write; and on th
 again with XNVME_USFS_APPEND_BUFFER=0, as fillthrough. DuckDB runs in a systemd scope whose
 MemoryMax is the limit plus HEADROOM_GIB and db_bench in one of ROCKSDB_MEMORY, both without swap, so the page cache
 of the io_uring and xfs rungs holds what fits in that memory and no more. Before each DuckDB query and before
-readrandom, the page cache of the database's files is dropped on xfs and that of the block device on io_uring.
+readrandom, the page cache of the database's files is dropped on xfs and that of the block device on io_uring, and
+'xnvme usfs drop-cache' empties the server's cache on the cache rungs. The server allocates its cache when it starts,
+so the cache's memory is outside the scopes' MemoryMax.
 
 Every workload is timed, and the host's busy CPU time (user, nice, system, irq, softirq and steal in /proc/stat) is
 counted over it: on the xnvme usfs rungs it includes 'xnvme usfs serve' and on homi the HOMI server, and the idle
@@ -60,8 +64,11 @@ sys.path.insert(0, str(Path(__file__).parent))
 from xnvme_usfs_build import built, paths  # noqa: E402
 from xnvme_usfs_homi import homi_running, start, units  # noqa: E402
 
-RUNGS = ("homi", "io_uring_cmd", "io_uring", "xfs", "xfs_direct")
+RUNGS = ("homi", "homi_cache", "io_uring_cmd", "io_uring_cmd_cache", "io_uring", "xfs", "xfs_direct")
 XFS_RUNGS = ("xfs", "xfs_direct")
+#: Each cache rung, and the rung it is with the server's cache
+CACHE_RUNGS = {"homi_cache": "homi", "io_uring_cmd_cache": "io_uring_cmd"}
+CACHE_SIZE = "256M"
 IDLE = 5
 SF = 100
 QUERIES = [1, 18]
@@ -228,8 +235,9 @@ def program(cijoe, rung, dev, mnt):
         synced_at += " --use_direct_reads=true --use_direct_io_for_flush_and_compaction=true"
         queries = []
     drop_db = {"xfs": f"dd if={mnt}/tpch.db iflag=nocache count=0 status=none",
-               "io_uring": f"dd if={dev} iflag=nocache count=0 status=none"}.get(rung, ":")
-    drop_rocksdb = {"io_uring": drop_db}.get(rung, ":")
+               "io_uring": f"dd if={dev} iflag=nocache count=0 status=none",
+               **{r: "xnvme usfs drop-cache ci" for r in CACHE_RUNGS}}.get(rung, ":")
+    drop_rocksdb = drop_db if rung == "io_uring" or rung in CACHE_RUNGS else ":"
     if not usfs:
         drop_rocksdb = f"for f in {mnt}/rocksdb/*; do dd if=$f iflag=nocache count=0 status=none; done"
     scope = f"systemctl reset-failed {SCOPE}.scope 2>/dev/null; systemd-run --scope --quiet --unit={SCOPE} -p MemorySwapMax=0"
@@ -346,7 +354,8 @@ def rung(cijoe, name):
     homi_id = int(cijoe.getconf("xnvme_usfs.guest.homi_id", 1))
     mnt = cijoe.getconf("xnvme_usfs.lab.xfs", "") or XFS
     dev = ""
-    if name == "homi":
+    backend = CACHE_RUNGS.get(name, name)
+    if backend == "homi":
         err, _ = cijoe.run(homi_running(cijoe))
         if err:
             log.error("the homi rung needs the HOMI server: run xnvme_usfs_homi first")
@@ -362,9 +371,11 @@ def rung(cijoe, name):
         dev = namespace(cijoe, bdf)
         if not dev:
             return errno.ENODEV
-        env = f"XNVME_USFS_BACKEND={name} XNVME_USFS_MEMBER={dev}"
-        if name == "io_uring_cmd":
-            env = f"XNVME_USFS_BACKEND={name} XNVME_USFS_MEMBER={namespace(cijoe, bdf, 'ng')}"
+        env = f"XNVME_USFS_BACKEND={backend} XNVME_USFS_MEMBER={dev}"
+        if backend == "io_uring_cmd":
+            env = f"XNVME_USFS_BACKEND={backend} XNVME_USFS_MEMBER={namespace(cijoe, bdf, 'ng')}"
+    if name in CACHE_RUNGS:
+        env += f" XNVME_USFS_CACHE_SIZE={conf(cijoe, 'cache_size', CACHE_SIZE)}"
     if name in XFS_RUNGS:
         err, _ = cijoe.run(f"if findmnt -n {mnt} >/dev/null; then umount {mnt}; fi; wipefs -q -a {dev}"
                            f" && mkfs.xfs -f -q {dev} && mkdir -p {mnt} && mount {dev} {mnt} && findmnt {mnt}")
