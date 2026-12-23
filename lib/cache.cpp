@@ -20,7 +20,7 @@
 namespace xnvme_usfs {
 
 static const char MAGIC[8] = {'X', 'N', 'V', 'M', 'E', 'C', 'A', 'C'};
-static constexpr uint32_t VERSION = 1;
+static constexpr uint32_t VERSION = 2;
 //! The pages of a run of 2^GROUP_SHIFT share a shard, so that a read or a Drop of a range takes few locks.
 static constexpr uint32_t GROUP_SHIFT = 4;
 static constexpr uint32_t MAX_SHARDS = 1024;
@@ -39,6 +39,8 @@ struct Cache::Header {
 	uint64_t buckets_at;
 	uint64_t slots_at;
 	uint64_t data_at;
+	//! A read of more bytes reads past the cache without filling it; 0 where every read fills it
+	uint64_t fill_max;
 };
 
 struct Cache::Shard {
@@ -68,7 +70,7 @@ static uint64_t Mix(uint64_t x) {
 	return x ^ (x >> 31);
 }
 
-int Cache::Create(uint64_t nbytes, uint32_t page) {
+int Cache::Create(uint64_t nbytes, uint32_t page, uint64_t fill_max) {
 	uint64_t pages = page ? nbytes / page : 0;
 	if (pages < MIN_PAGES) {
 		Fail(EINVAL, "xnvme usfs: a cache of %llu bytes holds fewer than %llu pages of %u bytes",
@@ -78,6 +80,7 @@ int Cache::Create(uint64_t nbytes, uint32_t page) {
 	memcpy(h.magic, MAGIC, sizeof(MAGIC));
 	h.version = VERSION;
 	h.page = page;
+	h.fill_max = fill_max;
 	h.shards = uint32_t(std::min<uint64_t>(std::max<uint64_t>(pages / PAGES_PER_SHARD, 1), MAX_SHARDS));
 	h.slots = uint32_t(std::min<uint64_t>(pages / h.shards, INT32_MAX));
 	h.shards_at = AlignUp(sizeof(Header), 64);
@@ -156,6 +159,14 @@ Cache::~Cache() {
 
 uint32_t Cache::Page() const {
 	return header->page;
+}
+
+uint64_t Cache::FillMax() const {
+	return header->fill_max;
+}
+
+bool Cache::Fills(uint64_t nbytes) const {
+	return !header->fill_max || nbytes <= header->fill_max;
 }
 
 uint64_t Cache::Bytes() const {

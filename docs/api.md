@@ -152,6 +152,7 @@ and the number of files, both committed and uncommitted.
 struct xnvme_usfs_cache {
 	uint64_t nbytes;
 	uint64_t page;
+	uint64_t fill_max;
 	uint64_t hits;
 	uint64_t misses;
 };
@@ -159,7 +160,8 @@ struct xnvme_usfs_cache {
 
 `xnvme_usfs_cache()` fills this struct. `nbytes` is the size of the pool's
 cache in bytes and `page` the size of one of its pages, both 0 when the server
-has no cache. `hits` and `misses` count the reads of this process through the
+has no cache. `fill_max` is the server's `--cache-fill-max`: a read of more
+bytes does not fill the cache, and with 0 every read fills it. `hits` and `misses` count the reads of this process through the
 cache, in pieces: a piece is the part of a read within one extent. `hits`
 counts the pieces that the cache held whole, and `misses` the pieces that the
 library read from the drive.

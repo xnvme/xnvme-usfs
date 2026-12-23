@@ -266,6 +266,7 @@ int xnvme_usfs_cache(struct xnvme_usfs_session *s, struct xnvme_usfs_cache *cach
 		if (session.cache) {
 			cache->nbytes = session.cache->Bytes();
 			cache->page = session.cache->Page();
+			cache->fill_max = session.cache->FillMax();
 		}
 		cache->hits = session.cache_hits;
 		cache->misses = session.cache_misses;

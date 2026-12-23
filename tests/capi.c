@@ -146,6 +146,22 @@ io_at_thread_exit(void *arg)
 	g_io_checked = 1;
 }
 
+// Reads [at, at + len) of 'f' into 'buf' in reads of at most 64 KiB, below the cache's default --cache-fill-max, so
+// that each read fills the cache; returns whether every read returned its bytes
+static int
+read_small(struct xnvme_usfs_file *f, unsigned char *buf, uint64_t at, uint64_t len)
+{
+	for (uint64_t done = 0; done < len;) {
+		uint64_t n = len - done < 65536 ? len - done : 65536;
+
+		if (xnvme_usfs_pread(f, buf + done, n, at + done) != (ssize_t)n) {
+			return 0;
+		}
+		done += n;
+	}
+	return 1;
+}
+
 static void *
 io_then_exit(void *arg)
 {
@@ -809,7 +825,8 @@ main(int argc, char **argv)
 		CHECK(found && xnvme_usfs_close(found) == 0);
 	}
 
-	// The pool's cache, where the server has one: a second read of a range comes from the cache, a read through a
+	// The pool's cache, where the server has one: a second small read of a range comes from the cache, a read of
+	// more than the cache's 'fill_max' does not fill it, a read through a
 	// handle opened with 'uncached' neither looks in it nor fills it, and a read after another client
 	// overwrote, truncated and grew the file returns what that client left, since all of a pool's clients share the
 	// cache. Without a cache the reads return the same and nothing counts
@@ -832,13 +849,14 @@ main(int argc, char **argv)
 		CHECK(xnvme_usfs_open(s, "capi/cache", NULL, &r) == 0);
 		for (int pass = 0; pass < 2; pass++) {
 			memset(y, 0, n);
-			CHECK(r && xnvme_usfs_pread(r, y, n - at, at) == (ssize_t)(n - at));
+			CHECK(r && read_small(r, y, at, n - at));
 			CHECK(memcmp(y, x, n - at) == 0);
 		}
 		CHECK(r && xnvme_usfs_close(r) == 0);
 		CHECK(xnvme_usfs_cache(s, &after) == 0);
 		if (before.nbytes) {
 			CHECK(before.page >= 4096 && after.misses > before.misses && after.hits > before.hits);
+			CHECK(before.fill_max == 0 || before.fill_max >= 65536);
 			// 'xnvme usfs drop-cache' empties the cache, so the next read misses and hits nothing
 			char drop[300];
 			snprintf(drop, sizeof(drop), "xnvme usfs drop-cache '%s'", argv[1]);
@@ -850,6 +868,27 @@ main(int argc, char **argv)
 			CHECK(r && xnvme_usfs_close(r) == 0);
 			CHECK(xnvme_usfs_cache(s, &after) == 0);
 			CHECK(after.misses > before.misses && after.hits == before.hits);
+			// A read of more than 'fill_max' bytes, a scan, misses again, since it does not fill the cache, and so
+			// does a small read of the range it read; the second small read hits
+			if (after.fill_max && after.fill_max + after.page <= n) {
+				uint64_t big = after.fill_max + after.page;
+
+				CHECK(system(drop) == 0);
+				CHECK(xnvme_usfs_open(s, "capi/cache", NULL, &r) == 0);
+				CHECK(xnvme_usfs_cache(s, &before) == 0);
+				for (int pass = 0; pass < 2; pass++) {
+					CHECK(r && xnvme_usfs_pread(r, y, big, 0) == (ssize_t)big);
+					CHECK(memcmp(y, x, big) == 0);
+				}
+				CHECK(xnvme_usfs_cache(s, &after) == 0);
+				CHECK(after.hits == before.hits && after.misses >= before.misses + 2);
+				for (int pass = 0; pass < 2; pass++) {
+					CHECK(r && xnvme_usfs_pread(r, y, 4096, 0) == 4096);
+				}
+				CHECK(xnvme_usfs_cache(s, &before) == 0);
+				CHECK(before.hits == after.hits + 1 && before.misses == after.misses + 1);
+				CHECK(r && xnvme_usfs_close(r) == 0);
+			}
 		} else {
 			CHECK(after.page == 0 && after.hits == 0 && after.misses == 0);
 		}
@@ -862,6 +901,11 @@ main(int argc, char **argv)
 		CHECK(r && xnvme_usfs_close(r) == 0);
 		CHECK(xnvme_usfs_cache(s, &after) == 0);
 		CHECK(after.hits == before.hits && after.misses == before.misses);
+
+		// The cache holds the file's pages before the other client's writes, so that a stale page would show
+		CHECK(xnvme_usfs_open(s, "capi/cache", NULL, &r) == 0);
+		CHECK(r && read_small(r, y, 0, n));
+		CHECK(r && xnvme_usfs_close(r) == 0);
 
 		// Another client writes 0x22 over a MiB from 'at', truncates the file to 2 MiB and grows it back, so the
 		// last MiB reads as zeros

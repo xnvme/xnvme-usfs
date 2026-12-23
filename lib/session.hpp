@@ -140,8 +140,8 @@ private:
 	//! Splits a range at extent boundaries. Called under 'lock'.
 	std::vector<Piece> Pieces(uint64_t nbytes, uint64_t offset);
 	//! Reads piece 'p' of 'r' into 'out' from the pool's cache where it holds all of the piece's pages, else starts
-	//! reading the pages from the drive and adds a Fill to 'r'.
-	void ReadCached(Request &r, const Piece &p, uint8_t *out);
+	//! reading from the drive, and with 'fill' reads the pages whole and adds a Fill to 'r'.
+	void ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill);
 
 	friend class Session;
 

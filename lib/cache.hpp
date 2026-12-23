@@ -24,10 +24,13 @@ namespace xnvme_usfs {
 class Cache {
 public:
 	//! Creates a cache in a memfd, with as many pages of 'page' bytes as fit in 'nbytes', and returns the memfd. The
-	//! memory is allocated here, and charged to the calling process. Throws EINVAL where 'nbytes' holds fewer than
-	//! MIN_PAGES pages.
-	static int Create(uint64_t nbytes, uint32_t page);
+	//! memory is allocated here, and charged to the calling process. A read of more than 'fill_max' bytes, a scan,
+	//! reads past the cache without filling it, so that it does not evict what smaller reads use again; with 0, every
+	//! read fills it. Throws EINVAL where 'nbytes' holds fewer than MIN_PAGES pages.
+	static int Create(uint64_t nbytes, uint32_t page, uint64_t fill_max = 0);
 	static constexpr uint64_t MIN_PAGES = 16;
+	//! Below DuckDB's blocks of 256 KiB and above RocksDB's of a few KiB
+	static constexpr uint64_t DEFAULT_FILL_MAX = 128 << 10;
 
 	//! Maps the cache in 'fd', from Create in this or another process. Throws EPROTO where 'fd' holds no cache.
 	explicit Cache(int fd);
@@ -36,6 +39,10 @@ public:
 	Cache &operator=(const Cache &) = delete;
 
 	uint32_t Page() const;
+	//! The 'fill_max' given to Create.
+	uint64_t FillMax() const;
+	//! Whether a read of 'nbytes' fills the cache where it misses.
+	bool Fills(uint64_t nbytes) const;
 	//! The bytes of all pages, at most the 'nbytes' given to Create.
 	uint64_t Bytes() const;
 

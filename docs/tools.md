@@ -95,7 +95,7 @@ xnvme usfs mkfs --pool scan --member 0000:03:00.0 --member 0000:04:00.0 --homi-i
 
 ```
 xnvme usfs serve --pool NAME --member MEMBER... ACCESS [--socket PATH] [--view DIR]
-                 [--cache-size BYTES] [--trace]
+                 [--cache-size BYTES [--cache-fill-max BYTES]] [--trace]
 ```
 
 Opens the pool and serves it in the foreground until the process receives
@@ -117,7 +117,9 @@ each request that fails, and for each client that disconnects.
 `--cache-size BYTES` makes a cache of the pool's data of that size, which every
 client of the server reads through; without it, or with 0, the server has no
 cache. The server allocates the cache's memory when it starts and passes the
-cache to each client when the client connects. A handle opened with `uncached`
+cache to each client when the client connects. A read of more than
+`--cache-fill-max` bytes, 128 KiB by default, reads past the cache without
+filling it, and with 0 every read fills it. A handle opened with `uncached`
 set in `struct xnvme_usfs_open_opts` bypasses the cache.
 [The cache](concepts/cache.md) describes the cache.
 
@@ -207,7 +209,7 @@ unset or empty.
 ## mount.xnvme-usfs
 
 ```
-mount.xnvme-usfs MEMBER DIR [-o homi=N,socket=PATH,cache=BYTES,trace]
+mount.xnvme-usfs MEMBER DIR [-o homi=N,socket=PATH,cache=BYTES,cache_fill_max=BYTES,trace]
 ```
 
 Reads the name of the pool and its members from the superblock of `MEMBER`,
@@ -220,8 +222,8 @@ another path, writes its log to `/run/xnvme-usfs/POOL.log`, and exits when
 `DIR` is unmounted.
 
 `homi=` gives the HOMI id, which defaults to the value of
-`XNVME_USFS_HOMI_ID`, `cache=` has the effect of `--cache-size` and `trace` that
-of `--trace`. The backend is
+`XNVME_USFS_HOMI_ID`, `cache=` has the effect of `--cache-size`,
+`cache_fill_max=` that of `--cache-fill-max` and `trace` that of `--trace`. The backend is
 the value of `XNVME_USFS_BACKEND`, or `upcie` when that variable is unset or
 empty. `mount.xnvme-usfs` ignores the options `-s`, `-f`, `-n`, `-v` and
 `-t TYPE`, which `mount(8)` may pass, and every other `-o` option, such as
