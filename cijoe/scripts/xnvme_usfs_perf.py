@@ -68,7 +68,8 @@ RUNGS = ("homi", "homi_cache", "io_uring_cmd", "io_uring_cmd_cache", "io_uring",
 XFS_RUNGS = ("xfs", "xfs_direct")
 #: Each cache rung, and the rung it is with the server's cache
 CACHE_RUNGS = {"homi_cache": "homi", "io_uring_cmd_cache": "io_uring_cmd"}
-CACHE_SIZE = "256M"
+#: The MemoryMax of db_bench's scope, ROCKSDB_MEMORY, which also bounds the page cache of the xfs and io_uring rungs
+CACHE_SIZE = "512M"
 IDLE = 5
 SF = 100
 QUERIES = [1, 18]
