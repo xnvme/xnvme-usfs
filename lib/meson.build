@@ -10,7 +10,7 @@ fs_core_inc = include_directories('.')
 # and a program in C would need the C++ runtime to link it
 fs_core = static_library(
   'xnvme-usfs-core',
-  files('layout.cpp', 'protocol.cpp', 'session.cpp', 'trace.cpp'),
+  files('cache.cpp', 'layout.cpp', 'protocol.cpp', 'session.cpp', 'trace.cpp'),
   include_directories: fs_inc,
   pic: true,
   dependencies: [xnvme_dep, thread_dep],

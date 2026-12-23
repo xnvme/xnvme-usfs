@@ -5,6 +5,7 @@
 
 #include "server.hpp"
 
+#include "cache.hpp"
 #include "protocol.hpp"
 
 #include <algorithm>
@@ -267,7 +268,31 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 	Drop(*file, file->linked ? ExtentsFor(file->size) : 0);
 }
 
+void Server::EnableCache(uint64_t nbytes) {
+	uint32_t page = 4096;
+	for (size_t m = 0; m < pool->MemberCount(); m++) {
+		page = std::max(page, pool->GetMember(m).BlockSize());
+	}
+	if (sb.data_offset % page || sb.extent_size % page) {
+		Fail(EINVAL, "xnvme usfs: the pool's extents of %llu bytes from %llu are not in pages of %u bytes for a cache",
+		     (unsigned long long)sb.extent_size, (unsigned long long)sb.data_offset, page);
+	}
+	cache_fd = Cache::Create(nbytes, page);
+	Cache mapped(cache_fd);
+	cache_bytes = mapped.Bytes();
+}
+
+int Server::TakeCacheFor(int fd) {
+	auto it = std::find(greeted.begin(), greeted.end(), fd);
+	if (it == greeted.end()) {
+		return -1;
+	}
+	greeted.erase(it);
+	return cache_fd;
+}
+
 void Server::Disconnect(int fd) {
+	greeted.erase(std::remove(greeted.begin(), greeted.end(), fd), greeted.end());
 	auto it = conns.find(fd);
 	if (it == conns.end()) {
 		return;
@@ -341,6 +366,10 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		w.U32(uint32_t(sb.members.size()));
 		for (auto &m : sb.members) {
 			w.Str(m);
+		}
+		w.U64(cache_bytes);
+		if (cache_fd >= 0) {
+			greeted.push_back(fd);
 		}
 		return;
 	}

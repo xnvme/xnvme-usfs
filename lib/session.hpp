@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "cache.hpp"
 #include "protocol.hpp"
 
 #include <atomic>
@@ -34,6 +35,9 @@ struct Request {
 	//! held in memory, else the request fails with EINVAL. Where the file ends inside the last block, the rest of that
 	//! block is what the drive holds, which need not be zeros.
 	bool direct = false;
+	//! A read that neither looks in the pool's cache nor fills it, as through a handle opened with
+	//! 'uncached' in struct xnvme_usfs_open_opts. A write drops what it overwrites from the cache either way.
+	bool uncached = false;
 	//! For the caller's use; the library neither reads nor writes it.
 	void *tag = nullptr;
 
@@ -46,6 +50,29 @@ struct Request {
 	Completion completion;
 	//! The members the request's commands went to, which Poll and Wait reap.
 	std::vector<Member *> members;
+
+	//! A range of a read from the drive, in pages of the cache, to put in the cache once the request completes; and
+	//! where a part of the pages is the caller's, the part to copy to 'to', from 'skip' into 'pages'.
+	struct Fill {
+		uint32_t member;
+		uint64_t offset;
+		uint64_t nbytes;
+		uint8_t *pages;
+		std::shared_ptr<uint8_t> bounce;
+		uint8_t *to;
+		uint64_t skip;
+		uint64_t copy;
+		std::vector<uint64_t> tokens;
+	};
+	//! A range a write covers, to drop from the cache once the request completes.
+	struct Written {
+		uint32_t member;
+		uint64_t offset;
+		uint64_t nbytes;
+	};
+	Cache *cache = nullptr;
+	std::vector<Fill> fills;
+	std::vector<Written> written;
 };
 
 //! Reaps what has completed for 'r' without waiting; returns whether it is done.
@@ -68,8 +95,8 @@ public:
 	//! of the file no extent backs, reads as zeros. Throws no Error; a failure completes 'r' with its errno.
 	void Submit(Request &r);
 	//! Submit and Wait, for callers without anything to overlap. Reads return the bytes read, fewer at the end of
-	//! the file; both throw on failure.
-	uint64_t Read(void *buffer, uint64_t nbytes, uint64_t offset);
+	//! the file; both throw on failure. 'uncached' is Request::uncached.
+	uint64_t Read(void *buffer, uint64_t nbytes, uint64_t offset, bool uncached = false);
 	void Write(const void *buffer, uint64_t nbytes, uint64_t offset);
 	//! Writes what the append buffer holds, throwing if that fails; a handle's close calls it, since the file
 	//! itself may outlive the handle and cannot report from its destructor.
@@ -112,6 +139,9 @@ private:
 	void WriteStage();
 	//! Splits a range at extent boundaries. Called under 'lock'.
 	std::vector<Piece> Pieces(uint64_t nbytes, uint64_t offset);
+	//! Reads piece 'p' of 'r' into 'out' from the pool's cache where it holds all of the piece's pages, else starts
+	//! reading the pages from the drive and adds a Fill to 'r'.
+	void ReadCached(Request &r, const Piece &p, uint8_t *out);
 
 	friend class Session;
 
@@ -164,6 +194,23 @@ public:
 		return client.Pool().data_offset + ExtentIndex(extent) * extent_size + within;
 	}
 	void SyncMembers();
+	//! Calls 'write', which writes 'nbytes' at 'within' of extent 'e' and returns once the write has completed,
+	//! dropping the range from the pool's cache before and after it.
+	template <class F>
+	void Overwrite(ExtentAddr e, uint64_t within, uint64_t nbytes, F write) {
+		if (!cache) {
+			return write();
+		}
+		auto where = OffsetOf(e, within);
+		cache->Drop(ExtentMember(e), where, nbytes);
+		try {
+			write();
+		} catch (...) {
+			cache->Drop(ExtentMember(e), where, nbytes);
+			throw;
+		}
+		cache->Drop(ExtentMember(e), where, nbytes);
+	}
 
 	std::string pool;
 	std::string socket_path;
@@ -172,6 +219,12 @@ public:
 	uint32_t block_size = 0;
 	//! True unless XNVME_USFS_APPEND_BUFFER is 0: files hold appends in memory until a sync, up to one command.
 	bool buffer_appends = true;
+	//! The pool's cache, where its server has one.
+	std::unique_ptr<Cache> cache;
+	//! The pieces of reads, each the part of a read within one extent, that this process read from the cache and
+	//! from the drive through it.
+	std::atomic<uint64_t> cache_hits {0};
+	std::atomic<uint64_t> cache_misses {0};
 
 private:
 	void Sample(const std::string &path);

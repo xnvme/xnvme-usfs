@@ -75,6 +75,56 @@ bool RecvFrame(int fd, std::vector<uint8_t> &body) {
 	return true;
 }
 
+void SendFd(int fd, int pass) {
+	char byte = 0;
+	struct iovec iov = {&byte, 1};
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+	struct msghdr msg = {};
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	auto c = CMSG_FIRSTHDR(&msg);
+	c->cmsg_level = SOL_SOCKET;
+	c->cmsg_type = SCM_RIGHTS;
+	c->cmsg_len = CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(c), &pass, sizeof(int));
+	ssize_t w;
+	do {
+		w = sendmsg(fd, &msg, MSG_NOSIGNAL);
+	} while (w < 0 && errno == EINTR);
+	if (w != 1) {
+		Fail(w < 0 ? errno : EPIPE, "xnvme usfs: cannot pass a descriptor on the metadata socket: %s",
+		     strerror(w < 0 ? errno : EPIPE));
+	}
+}
+
+int RecvFd(int fd) {
+	char byte;
+	struct iovec iov = {&byte, 1};
+	alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))] = {};
+	struct msghdr msg = {};
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = control;
+	msg.msg_controllen = sizeof(control);
+	ssize_t r;
+	do {
+		r = recvmsg(fd, &msg, MSG_CMSG_CLOEXEC);
+	} while (r < 0 && errno == EINTR);
+	if (r < 0) {
+		Fail(errno, "xnvme usfs: metadata socket read failed: %s", strerror(errno));
+	}
+	auto c = CMSG_FIRSTHDR(&msg);
+	if (r != 1 || !c || c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS ||
+	    c->cmsg_len != CMSG_LEN(sizeof(int))) {
+		Fail(EPROTO, "xnvme usfs: the server's cache came without its descriptor");
+	}
+	int got;
+	memcpy(&got, CMSG_DATA(c), sizeof(int));
+	return got;
+}
+
 static Writer Request(Op op) {
 	Writer w;
 	w.U8(uint8_t(op));
@@ -111,9 +161,22 @@ Client::Client(const std::string &socket_path, const std::string &pool) {
 	for (uint32_t i = 0; i < n; i++) {
 		hello.members.push_back(r.Str());
 	}
+	hello.cache_bytes = r.U64();
+	if (hello.cache_bytes) {
+		try {
+			hello.cache_fd = RecvFd(fd);
+		} catch (Error &) {
+			close(fd);
+			fd = -1;
+			throw;
+		}
+	}
 }
 
 Client::~Client() {
+	if (hello.cache_fd >= 0) {
+		close(hello.cache_fd);
+	}
 	if (fd >= 0) {
 		close(fd);
 	}

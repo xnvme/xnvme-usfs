@@ -90,6 +90,7 @@ concepts/server
 concepts/md-raid0
 concepts/view
 concepts/access
+concepts/cache
 ```
 
 ```{toctree}

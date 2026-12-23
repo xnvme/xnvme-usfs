@@ -40,6 +40,7 @@ def main(fs, mkfs, mount, xnvme=None):
     expect("xnvme-usfs nosuch", run(None, fs, "nosuch"), EX_USAGE, "stderr")
     # 'info' is a command of xnvme-usfs, and to the helpers a member too many or a directory too few
     expect("xnvme-usfs info", run(None, fs, "info"), EX_USAGE, "stderr")
+    expect("xnvme-usfs drop-cache", run(None, fs, "drop-cache"), EX_USAGE, "stderr")
     expect("mkfs.xnvme-usfs", run(None, mkfs), EX_USAGE, "stderr")
     expect("mkfs.xnvme-usfs --pool", run(None, mkfs, "--pool", "x"), EX_USAGE, "stderr")
     expect("mount.xnvme-usfs info", run(None, mount, "info"), EX_USAGE, "stderr")

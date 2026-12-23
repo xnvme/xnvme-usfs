@@ -22,6 +22,8 @@ struct xnvme_usfs_session {
 
 struct xnvme_usfs_file {
 	std::shared_ptr<File> file;
+	//! Opened with 'uncached'
+	bool uncached;
 };
 
 struct xnvme_usfs_req {
@@ -112,7 +114,7 @@ int xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, const struct
 		options.create = opts->create;
 		options.truncate = opts->truncate;
 		options.exclusive = opts->exclusive;
-		*f = new xnvme_usfs_file {s->session->Open(name, options)};
+		*f = new xnvme_usfs_file {s->session->Open(name, options), opts->uncached != 0};
 		return 0;
 	});
 }
@@ -131,7 +133,7 @@ int64_t xnvme_usfs_size(struct xnvme_usfs_file *f) {
 }
 
 ssize_t xnvme_usfs_pread(struct xnvme_usfs_file *f, void *buf, uint64_t nbytes, uint64_t offset) {
-	return Guard([&]() -> ssize_t { return ssize_t(f->file->Read(buf, nbytes, offset)); });
+	return Guard([&]() -> ssize_t { return ssize_t(f->file->Read(buf, nbytes, offset, f->uncached)); });
 }
 
 ssize_t xnvme_usfs_pwrite(struct xnvme_usfs_file *f, const void *buf, uint64_t nbytes, uint64_t offset) {
@@ -256,6 +258,21 @@ int xnvme_usfs_info(struct xnvme_usfs_session *s, struct xnvme_usfs_info *info) 
 	});
 }
 
+int xnvme_usfs_cache(struct xnvme_usfs_session *s, struct xnvme_usfs_cache *cache) {
+	return Guard([&]() -> int {
+		Given(cache, "xnvme_usfs_cache", "cache");
+		auto &session = *s->session;
+		*cache = {};
+		if (session.cache) {
+			cache->nbytes = session.cache->Bytes();
+			cache->page = session.cache->Page();
+		}
+		cache->hits = session.cache_hits;
+		cache->misses = session.cache_misses;
+		return 0;
+	});
+}
+
 int xnvme_usfs_members(struct xnvme_usfs_session *s, uint64_t offset, struct xnvme_usfs_member *members,
                      uint32_t max, uint32_t *count, uint64_t *remaining) {
 	return Guard([&]() -> int {
@@ -308,6 +325,7 @@ int xnvme_usfs_submit(struct xnvme_usfs_file *f, struct xnvme_usfs_req *r, int w
 		auto &q = r->request;
 		q.op = write ? Io::WRITE : Io::READ;
 		q.direct = false;
+		q.uncached = f->uncached;
 		q.buf = buf;
 		q.nbytes = nbytes;
 		q.offset = offset;

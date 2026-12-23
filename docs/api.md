@@ -86,16 +86,21 @@ struct xnvme_usfs_open_opts {
 	uint8_t create;
 	uint8_t truncate;
 	uint8_t exclusive;
-	uint8_t rsvd[5];
+	uint8_t uncached;
+	uint8_t rsvd[4];
 };
 ```
 
 `xnvme_usfs_open()` opens a file as this struct says, and a field that is 0
 leaves its effect out. `create` creates the file when it does not exist.
 `truncate` truncates the file to size 0. `exclusive` together with `create`
-fails the open when the file exists. `rsvd` must be zeros. A struct of zeros,
-or `NULL` in its place, opens a file that exists. In C, a compound literal
-gives the options in the call:
+fails the open when the file exists. With `uncached`, reads through the handle
+neither look in the pool's cache nor fill it, as `O_DIRECT` bypasses the page
+cache. A write through the handle removes the pages it overwrites from the
+cache, as a write through any handle does. [The cache](concepts/cache.md)
+describes the pool's cache. `rsvd` must be zeros. A struct of zeros, or `NULL`
+in its place, opens a file that exists. In C, a compound literal gives the
+options in the call:
 
 ```c
 xnvme_usfs_open(s, "db/log", &(struct xnvme_usfs_open_opts){.create = 1, .truncate = 1}, &f);
@@ -142,6 +147,22 @@ struct xnvme_usfs_info {
 server: the layout version of the pool's superblocks, the number of members,
 the extent size in bytes, the generation of the last table the server wrote,
 and the number of files, both committed and uncommitted.
+
+```c
+struct xnvme_usfs_cache {
+	uint64_t nbytes;
+	uint64_t page;
+	uint64_t hits;
+	uint64_t misses;
+};
+```
+
+`xnvme_usfs_cache()` fills this struct. `nbytes` is the size of the pool's
+cache in bytes and `page` the size of one of its pages, both 0 when the server
+has no cache. `hits` and `misses` count the reads of this process through the
+cache, in pieces: a piece is the part of a read within one extent. `hits`
+counts the pieces that the cache held whole, and `misses` the pieces that the
+library read from the drive.
 
 ```c
 struct xnvme_usfs_entry {
@@ -235,6 +256,15 @@ int xnvme_usfs_info(struct xnvme_usfs_session *s, struct xnvme_usfs_info *info);
 
 Fills `info` with the state of the pool in its server. The library gets the
 state with the request `INFO`.
+
+### xnvme_usfs_cache()
+
+```c
+int xnvme_usfs_cache(struct xnvme_usfs_session *s, struct xnvme_usfs_cache *cache);
+```
+
+Fills `cache` with the pool's cache as this process uses it. The call sends
+no request to the server.
 
 ### xnvme_usfs_members()
 

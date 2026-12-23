@@ -9,6 +9,9 @@
 // server, with XNVME_USFS_SOCKET_DIR and XNVME_USFS_HOMI_ID set, and with XNVME_USFS_APPEND_BUFFER unset
 // and set to 0, to cover appends held in memory and appends written at once.
 //
+// Beside a server with a cache, as adapters/test/with-xnvme-usfs.sh starts one with XNVME_USFS_CACHE_SIZE set,
+// the reads also go through the pool's cache.
+//
 // Not covered: xnvme_usfs_close() returning the errno of a failed write of held appends, since
 // nothing in a guest makes a drive fail a write.
 //
@@ -205,7 +208,7 @@ main(int argc, char **argv)
 	{
 		struct xnvme_usfs_file *x = NULL;
 		const struct xnvme_usfs_open_opts excl = {.create = 1, .exclusive = 1};
-		const struct xnvme_usfs_open_opts rsvd = {.rsvd = {0, 0, 0, 0, 1}};
+		const struct xnvme_usfs_open_opts rsvd = {.rsvd = {0, 0, 0, 1}};
 
 		CHECK(xnvme_usfs_open(s, "capi/excl", &excl, &x) == 0 && x != NULL);
 		CHECK(x && xnvme_usfs_close(x) == 0);
@@ -770,6 +773,86 @@ main(int argc, char **argv)
 		CHECK(found && xnvme_usfs_pread(found, got, 8, 0) == 3 &&
 		      memcmp(got, "bbB", 3) == 0);
 		CHECK(found && xnvme_usfs_close(found) == 0);
+	}
+
+	// The pool's cache, where the server has one: a second read of a range comes from the cache, a read through a
+	// handle opened with 'uncached' neither looks in it nor fills it, and a read after another client
+	// overwrote, truncated and grew the file returns what that client left, since all of a pool's clients share the
+	// cache. Without a cache the reads return the same and nothing counts
+	{
+		struct xnvme_usfs_session *t = NULL;
+		struct xnvme_usfs_file *w = NULL, *r = NULL;
+		struct xnvme_usfs_cache before, after;
+		size_t n = 3 * MIB;
+		// Not a multiple of a page, so the cache reads the pages around the range
+		uint64_t at = 4096 + 100;
+		unsigned char *x = malloc(n), *y = malloc(n);
+		int same;
+
+		memset(x, 0x11, n);
+		CHECK(xnvme_usfs_open(s, "capi/cache", &REPLACE, &w) == 0);
+		CHECK(w && xnvme_usfs_pwrite(w, x, n, 0) == (ssize_t)n);
+		CHECK(w && xnvme_usfs_close(w) == 0);
+
+		CHECK(xnvme_usfs_cache(s, &before) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/cache", NULL, &r) == 0);
+		for (int pass = 0; pass < 2; pass++) {
+			memset(y, 0, n);
+			CHECK(r && xnvme_usfs_pread(r, y, n - at, at) == (ssize_t)(n - at));
+			CHECK(memcmp(y, x, n - at) == 0);
+		}
+		CHECK(r && xnvme_usfs_close(r) == 0);
+		CHECK(xnvme_usfs_cache(s, &after) == 0);
+		if (before.nbytes) {
+			CHECK(before.page >= 4096 && after.misses > before.misses && after.hits > before.hits);
+			// 'xnvme usfs drop-cache' empties the cache, so the next read misses and hits nothing
+			char drop[300];
+			snprintf(drop, sizeof(drop), "xnvme usfs drop-cache '%s'", argv[1]);
+			CHECK(system(drop) == 0);
+			CHECK(xnvme_usfs_cache(s, &before) == 0);
+			CHECK(xnvme_usfs_open(s, "capi/cache", NULL, &r) == 0);
+			CHECK(r && xnvme_usfs_pread(r, y, n - at, at) == (ssize_t)(n - at));
+			CHECK(memcmp(y, x, n - at) == 0);
+			CHECK(r && xnvme_usfs_close(r) == 0);
+			CHECK(xnvme_usfs_cache(s, &after) == 0);
+			CHECK(after.misses > before.misses && after.hits == before.hits);
+		} else {
+			CHECK(after.page == 0 && after.hits == 0 && after.misses == 0);
+		}
+
+		CHECK(xnvme_usfs_cache(s, &before) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/cache", &(struct xnvme_usfs_open_opts){.uncached = 1}, &r) == 0);
+		memset(y, 0, n);
+		CHECK(r && xnvme_usfs_pread(r, y, n - at, at) == (ssize_t)(n - at));
+		CHECK(memcmp(y, x, n - at) == 0);
+		CHECK(r && xnvme_usfs_close(r) == 0);
+		CHECK(xnvme_usfs_cache(s, &after) == 0);
+		CHECK(after.hits == before.hits && after.misses == before.misses);
+
+		// Another client writes 0x22 over a MiB from 'at', truncates the file to 2 MiB and grows it back, so the
+		// last MiB reads as zeros
+		CHECK(xnvme_usfs_connect(argv[1], dir, NULL, homi ? (uint32_t)strtoul(homi, NULL, 10) : 0, &t) == 0);
+		memset(y, 0x22, MIB);
+		CHECK(t && xnvme_usfs_open(t, "capi/cache", NULL, &w) == 0);
+		CHECK(w && xnvme_usfs_pwrite(w, y, MIB, at) == (ssize_t)MIB);
+		CHECK(w && xnvme_usfs_ftruncate(w, 2 * MIB) == 0);
+		CHECK(w && xnvme_usfs_ftruncate(w, n) == 0);
+		CHECK(w && xnvme_usfs_close(w) == 0);
+		xnvme_usfs_disconnect(t);
+
+		memset(x, 0x11, n);
+		memset(x + at, 0x22, MIB);
+		memset(x + 2 * MIB, 0, n - 2 * MIB);
+		CHECK(xnvme_usfs_open(s, "capi/cache", NULL, &r) == 0);
+		memset(y, 0x33, n);
+		CHECK(r && xnvme_usfs_pread(r, y, n, 0) == (ssize_t)n);
+		same = memcmp(y, x, n) == 0;
+		CHECK(same);
+		CHECK(r && xnvme_usfs_close(r) == 0);
+		CHECK(xnvme_usfs_remove(s, "capi/cache") == 0);
+		CHECK(xnvme_usfs_cache(s, NULL) == -EINVAL);
+		free(x);
+		free(y);
 	}
 
 	// A backend there is none of, and arguments that are NULL

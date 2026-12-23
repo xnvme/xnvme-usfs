@@ -19,6 +19,7 @@
 		xnvme_usfs_remove;
 		xnvme_usfs_rename;
 		xnvme_usfs_info;
+		xnvme_usfs_cache;
 		xnvme_usfs_members;
 		xnvme_usfs_req_new;
 		xnvme_usfs_req_free;
