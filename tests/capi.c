@@ -127,6 +127,40 @@ at_thread_exit(void *arg)
 	g_exit_checked = 1;
 }
 
+static pthread_key_t g_io_key;
+static int g_io_checked;
+
+// Runs as the thread exits, after the destructors of C++ thread_local objects, which held the
+// thread's queues until those were kept behind a pthread key: a write, a sync and a read there
+// go through the thread's queues still
+static void
+io_at_thread_exit(void *arg)
+{
+	struct xnvme_usfs_file *f = arg;
+	char got[8] = {0};
+
+	CHECK(xnvme_usfs_pwrite(f, "exit", 4, 4) == 4);
+	CHECK(xnvme_usfs_fsync(f) == 0);
+	CHECK(xnvme_usfs_pread(f, got, 8, 0) == 8 && memcmp(got, "liveexit", 8) == 0);
+	CHECK(xnvme_usfs_close(f) == 0);
+	g_io_checked = 1;
+}
+
+static void *
+io_then_exit(void *arg)
+{
+	struct xnvme_usfs_session *s = arg;
+	struct xnvme_usfs_file *f = NULL;
+
+	CHECK(xnvme_usfs_open(s, "capi/exit", &REPLACE, &f) == 0);
+	CHECK(f && xnvme_usfs_pwrite(f, "live", 4, 0) == 4);
+	CHECK(f && xnvme_usfs_fsync(f) == 0);
+	if (f) {
+		pthread_setspecific(g_io_key, f);
+	}
+	return NULL;
+}
+
 static void *
 fail_then_exit(void *arg)
 {
@@ -886,6 +920,23 @@ main(int argc, char **argv)
 		CHECK(xnvme_usfs_rename(s, "capi/data", NULL) == -EINVAL);
 		CHECK(strstr(xnvme_usfs_errmsg(), "xnvme_usfs_rename: 'to' is NULL") != NULL);
 		CHECK(xnvme_usfs_info(s, NULL) == -EINVAL);
+	}
+
+	// A thread's I/O as it exits, after its thread_local objects are destroyed, reaches the drive
+	{
+		pthread_t thread;
+		struct xnvme_usfs_file *f = NULL;
+		char got[8] = {0};
+
+		CHECK(pthread_key_create(&g_io_key, io_at_thread_exit) == 0);
+		CHECK(pthread_create(&thread, NULL, io_then_exit, s) == 0);
+		CHECK(pthread_join(thread, NULL) == 0);
+		CHECK(g_io_checked);
+		CHECK(xnvme_usfs_open(s, "capi/exit", NULL, &f) == 0);
+		CHECK(f && xnvme_usfs_size(f) == 8);
+		CHECK(f && xnvme_usfs_pread(f, got, 8, 0) == 8 && memcmp(got, "liveexit", 8) == 0);
+		CHECK(f && xnvme_usfs_close(f) == 0);
+		CHECK(xnvme_usfs_remove(s, "capi/exit") == 0);
 	}
 
 	// A call that fails as its thread exits leaves its message as any other does

@@ -53,6 +53,17 @@ test(
 )
 
 test(
+  'usfs, per-thread',
+  executable(
+    'xnvme-test-usfs-per-thread',
+    'per_thread.cpp',
+    include_directories: [fs_inc, fs_core_inc],
+    link_with: fs_core,
+    dependencies: [xnvme_dep, thread_dep],
+  ),
+)
+
+test(
   'usfs, pace',
   executable(
     'xnvme-test-usfs-pace',
