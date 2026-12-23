@@ -100,14 +100,16 @@ struct Completion {
 	void *arg = nullptr;
 };
 
-//! PacedWait keeps a moving average of the duration of a thread's waits per class. WaitClass gives the class of a
+//! PacedWait keeps estimates of the duration of a thread's waits per class. WaitClass gives the class of a
 //! read or a write by its size, one per power of two from 4 KiB; FINISH_CLASS is the class of a flush and of any
 //! other wait in Member::Finish.
 constexpr int FINISH_CLASS = 8;
 int WaitClass(uint64_t nbytes);
 //! Polls with 'done' until it returns true. Unless XNVME_USFS_POLL_MODE is 'spin', a wait that is not done at the first
-//! poll first sleeps for half the average duration of this thread's waits of class 'cls', where that average is at
-//! least 10 us, so the thread does not occupy its core for the whole wait on the drive.
+//! poll first sleeps, where this thread's waits of class 'cls' average at least 10 us. The sleep is half that average,
+//! or the 10th percentile of those waits less the time the thread takes to wake, where that percentile is 250 us or
+//! more and the result is the longer of the two. The thread then polls, so it occupies its core only for the part of
+//! the wait past the sleep.
 void PacedWait(int cls, bool (*done)(void *arg), void *arg);
 
 class Drive;

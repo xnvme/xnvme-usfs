@@ -134,12 +134,17 @@ registration calls return `-ENOTSUP`.
 xnvme usfs polls its queues for completions and does not wait for interrupts,
 under every backend. `XNVME_USFS_POLL_MODE` selects how a thread waits. When the
 variable is unset or `paced`, a thread whose request is not done at the first
-poll sleeps for half of the average duration of its recent waits for requests
-of the same size class, and then polls until the request is done. The size
-classes are powers of two from 4 KiB, plus one class for flushes. A thread
-tracks the wait duration of each class as a moving average in which the latest
-wait has the weight 1/8, and sleeps only when the average is 10 microseconds
-or more. When the request is done at the time the thread wakes, the thread
-halves the average, so the sleep becomes shorter when a drive has become
-faster. When the variable is `spin`, a thread polls for the whole wait. Any
-other value fails the call that waits with `EINVAL`.
+poll sleeps, and then polls until the request is done. The thread tracks the
+wait duration of each size class, which are powers of two from 4 KiB plus one
+class for flushes, as a moving average in which the latest wait has the weight
+1/8, and sleeps only when the average is 10 microseconds or more. The sleep is
+half of the average. The thread also estimates the 10th percentile of each
+class's waits and how much later than asked its sleeps end. Where the
+percentile is 250 microseconds or more, as for flushes, and the percentile less
+that lateness exceeds half of the average, the thread sleeps for the
+percentile less the lateness instead. A short wait, such as a 4 KiB read,
+keeps the shorter sleep, because waking costs a large part of such a wait.
+When the request is done at the time the thread wakes, the thread halves the
+average and lowers the percentile, so the sleep becomes shorter when a drive
+has become faster. When the variable is `spin`, a thread polls for the whole
+wait. Any other value fails the call that waits with `EINVAL`.
