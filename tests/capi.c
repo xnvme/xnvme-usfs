@@ -467,8 +467,11 @@ main(int argc, char **argv)
 				      xnvme_usfs_wait(a) == 3 * bs);
 			}
 			// Grown by a truncate past its extents: a hole
-			CHECK(xnvme_usfs_ftruncate(d, 8 * MIB) == 0);
-			CHECK(xnvme_usfs_submit_direct(d, a, dma, MIB, 6 * MIB) == 0 &&
+			struct xnvme_usfs_info info = {0};
+			CHECK(xnvme_usfs_info(s, &info) == 0 && info.extent_size > 0);
+			uint64_t hole = (len + info.extent_size - 1) / info.extent_size * info.extent_size;
+			CHECK(xnvme_usfs_ftruncate(d, hole + 2 * MIB) == 0);
+			CHECK(xnvme_usfs_submit_direct(d, a, dma, MIB, hole) == 0 &&
 			      xnvme_usfs_wait(a) == -EINVAL);
 			xnvme_usfs_close(d);
 		}
