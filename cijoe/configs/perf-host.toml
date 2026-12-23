@@ -33,9 +33,11 @@ members = ["{{ local.env.XNVME_USFS_PERF_MEMBER }}"]
 
 [xnvme_usfs.perf]
 # Every figure of xnvme_usfs_perf's defaults can be set here: sf, queries, memory_limit, threads, rocksdb_num,
-# rocksdb_reads, rocksdb_cache, rocksdb_memory, synced_num and extent_size, the pool's extent size as mkfs takes it.
+# rocksdb_reads, rocksdb_cache, rocksdb_memory, synced_num, extent_size, the pool's extent size as mkfs takes it, and
+# cache_size, the server's cache on the cache rungs.
 # baseline names an earlier run's perf.json. profile, when not empty or 0, records a profile of every workload with
 # perf, which the host must have.
 baseline = "{{ local.env.get('XNVME_USFS_PERF_BASELINE', '') }}"
 profile = "{{ local.env.get('XNVME_USFS_PERF_PROFILE', '') }}"
 extent_size = "{{ local.env.get('XNVME_USFS_PERF_EXTENT_SIZE', '64M') }}"
+cache_size = "{{ local.env.get('XNVME_USFS_PERF_CACHE_SIZE', '') }}"
