@@ -12,9 +12,9 @@ doc: |
   members and with 'xnvme usfs serve', DuckDB and RocksDB as HOMI clients; two-pools instead makes a pool of each
   controller and opens both from one DuckDB process. It then stops HOMI.
 
-  Next the workflow binds the controllers to the kernel's nvme driver and runs the suites behind, bench, rocksdb and
-  two-engines again with each kernel backend: io_uring, which goes through the page cache, io_uring_direct, which
-  does not, and io_uring_cmd, which passes NVMe commands through.
+  Next the workflow binds the controllers to the kernel's nvme driver and runs the suites behind, bench, capi,
+  rocksdb and two-engines again with each kernel backend: io_uring, which goes through the page cache,
+  io_uring_direct, which does not, and io_uring_cmd, which passes NVMe commands through.
 
   A failed suite does not stop the suites after it. The workflow does not run the suites of the file system itself,
   cijoe/tests/test_fs.py. Run the workflow in the host container of systems-devenv, on a machine with KVM and a built
@@ -72,6 +72,11 @@ steps:
   with:
     suite: bench
 
+- name: test_capi
+  uses: xnvme_usfs_test
+  with:
+    suite: capi
+
 - name: test_rocksdb
   uses: xnvme_usfs_test
   with:
@@ -117,6 +122,12 @@ steps:
     suite: bench
     backend: io_uring
 
+- name: test_capi_io_uring
+  uses: xnvme_usfs_test
+  with:
+    suite: capi
+    backend: io_uring
+
 - name: test_rocksdb_io_uring
   uses: xnvme_usfs_test
   with:
@@ -141,6 +152,12 @@ steps:
     suite: bench
     backend: io_uring_direct
 
+- name: test_capi_io_uring_direct
+  uses: xnvme_usfs_test
+  with:
+    suite: capi
+    backend: io_uring_direct
+
 - name: test_rocksdb_io_uring_direct
   uses: xnvme_usfs_test
   with:
@@ -163,6 +180,12 @@ steps:
   uses: xnvme_usfs_test
   with:
     suite: bench
+    backend: io_uring_cmd
+
+- name: test_capi_io_uring_cmd
+  uses: xnvme_usfs_test
+  with:
+    suite: capi
     backend: io_uring_cmd
 
 - name: test_rocksdb_io_uring_cmd
