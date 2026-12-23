@@ -6,6 +6,7 @@
 #include "layout.hpp"
 
 #include "error.hpp"
+#include "per_thread.hpp"
 #include "wire.hpp"
 
 #include <algorithm>
@@ -17,6 +18,7 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <random>
@@ -752,7 +754,15 @@ struct ThreadQueues {
 		}
 	}
 };
-static thread_local ThreadQueues thread_queues;
+//! Never destroyed, since a thread can exit after the library's static objects are destroyed.
+static PerThread<ThreadQueues> &Threads() {
+	static auto threads = [] {
+		auto made = new PerThread<ThreadQueues>();
+		atexit([] { Threads().DeleteMine(); });
+		return made;
+	}();
+	return *threads;
+}
 
 Drive::Drive(const std::string &path_p, const Access &access, Member::Stats &stats_p, bool raid)
     : path(path_p), id(next_drive_id++), stats(&stats_p) {
@@ -807,7 +817,7 @@ Drive::Drive(const std::string &path_p, const Access &access, Member::Stats &sta
 			OpenPartition(partition, raid);
 		} catch (...) {
 			// The drive is not in the registry yet, so the thread's exit would not release the queue
-			thread_queues.map.erase(id);
+			Threads().Get().map.erase(id);
 			for (auto q : queues) {
 				xnvme_queue_term(q->queue);
 				q->FreeSlots();
@@ -911,8 +921,9 @@ void Drive::Release(ThreadQueue *q) {
 }
 
 Drive::ThreadQueue &Drive::Queue() {
-	auto it = thread_queues.map.find(id);
-	if (it != thread_queues.map.end()) {
+	auto &mine = Threads().Get().map;
+	auto it = mine.find(id);
+	if (it != mine.end()) {
 		return *it->second;
 	}
 	std::unique_ptr<ThreadQueue> q(new ThreadQueue());
@@ -949,7 +960,7 @@ Drive::ThreadQueue &Drive::Queue() {
 	}
 	std::lock_guard<std::mutex> guard(queues_lock);
 	queues.push_back(q.get());
-	thread_queues.map[id] = q.get();
+	mine[id] = q.get();
 	return *q.release();
 }
 
