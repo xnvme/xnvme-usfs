@@ -265,6 +265,11 @@ inline void
 yaml(std::string &out, const struct ::xnvme_usfs_info &obj, int indent);
 
 inline void
+json(std::string &out, const struct ::xnvme_usfs_cache &obj);
+inline void
+yaml(std::string &out, const struct ::xnvme_usfs_cache &obj, int indent);
+
+inline void
 json(std::string &out, const struct ::xnvme_usfs_entry &obj);
 inline void
 yaml(std::string &out, const struct ::xnvme_usfs_entry &obj, int indent);
@@ -308,9 +313,11 @@ json(std::string &out, const struct ::xnvme_usfs_open_opts &obj)
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.truncate));
 	out += ", \"exclusive\": ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.exclusive));
+	out += ", \"uncached\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.uncached));
 	out += ", \"rsvd\": ";
 	out += '[';
-	for (std::size_t i0 = 0; i0 < 5; ++i0) {
+	for (std::size_t i0 = 0; i0 < 4; ++i0) {
 		out += i0 ? ", " : "";
 		detail::put_uint(out, static_cast<std::uintmax_t>(obj.rsvd[i0]));
 	}
@@ -334,9 +341,13 @@ yaml(std::string &out, const struct ::xnvme_usfs_open_opts &obj, int indent)
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.exclusive));
 	out += '\n';
 	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "uncached: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.uncached));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "rsvd: ";
 	out += '[';
-	for (std::size_t i0 = 0; i0 < 5; ++i0) {
+	for (std::size_t i0 = 0; i0 < 4; ++i0) {
 		out += i0 ? ", " : "";
 		detail::put_uint(out, static_cast<std::uintmax_t>(obj.rsvd[i0]));
 	}
@@ -383,6 +394,42 @@ yaml(std::string &out, const struct ::xnvme_usfs_info &obj, int indent)
 	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "files: ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.files));
+	out += '\n';
+}
+
+inline void
+json(std::string &out, const struct ::xnvme_usfs_cache &obj)
+{
+	out += '{';
+	out += "\"nbytes\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.nbytes));
+	out += ", \"page\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.page));
+	out += ", \"hits\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.hits));
+	out += ", \"misses\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.misses));
+	out += '}';
+}
+
+inline void
+yaml(std::string &out, const struct ::xnvme_usfs_cache &obj, int indent)
+{
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "nbytes: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.nbytes));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "page: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.page));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "hits: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.hits));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "misses: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.misses));
 	out += '\n';
 }
 
@@ -524,6 +571,24 @@ json(const struct ::xnvme_usfs_info &obj)
 	return out += '\n';
 }
 
+/// The YAML of a struct xnvme_usfs_cache, as xnvme_usfs_cache_pr() prints it
+inline std::string
+yaml(const struct ::xnvme_usfs_cache &obj)
+{
+	std::string out = "xnvme_usfs_cache:\n";
+	detail::yaml(out, obj, 2);
+	return out;
+}
+
+/// The JSON of a struct xnvme_usfs_cache, on one line, as xnvme_usfs_cache_pr() prints it
+inline std::string
+json(const struct ::xnvme_usfs_cache &obj)
+{
+	std::string out;
+	detail::json(out, obj);
+	return out += '\n';
+}
+
 /// The YAML of a struct xnvme_usfs_entry, as xnvme_usfs_entry_pr() prints it
 inline std::string
 yaml(const struct ::xnvme_usfs_entry &obj)
@@ -563,6 +628,7 @@ json(const struct ::xnvme_usfs_member &obj)
 using stat = struct ::xnvme_usfs_stat;
 using open_opts = struct ::xnvme_usfs_open_opts;
 using info = struct ::xnvme_usfs_info;
+using cache = struct ::xnvme_usfs_cache;
 using entry = struct ::xnvme_usfs_entry;
 using member = struct ::xnvme_usfs_member;
 
@@ -687,6 +753,16 @@ class session {
 	 */
 	struct ::xnvme_usfs_info
 	info();
+
+	/**
+	 * Fills 'cache' with the pool's cache as this process uses it
+	 *
+	 * @note In this signature: 'cache' is returned.
+	 * @throws std::system_error xnvme_usfs_cache() returns: 0 on success, a negative errno on
+	 * failure
+	 */
+	struct ::xnvme_usfs_cache
+	cache();
 
 	/**
 	 * Fills 'members' with the pool's members, from the 'offset'th on, in the order of the
@@ -1040,6 +1116,17 @@ session::info()
 	return info_out;
 }
 
+inline struct ::xnvme_usfs_cache
+session::cache()
+{
+	struct ::xnvme_usfs_cache cache_out{};
+	auto ret = ::xnvme_usfs_cache(ptr_.get(), &cache_out);
+	if (ret < 0) {
+		throw detail::failure(static_cast<int>(-ret), "xnvme_usfs_cache");
+	}
+	return cache_out;
+}
+
 inline std::tuple<detail::span<struct ::xnvme_usfs_member>, uint64_t>
 session::members(uint64_t offset, detail::span<struct ::xnvme_usfs_member> members)
 {
@@ -1280,6 +1367,12 @@ operator<<(std::ostream &os, const struct ::xnvme_usfs_open_opts &obj)
 
 inline std::ostream &
 operator<<(std::ostream &os, const struct ::xnvme_usfs_info &obj)
+{
+	return os << xnvme_usfs::yaml(obj);
+}
+
+inline std::ostream &
+operator<<(std::ostream &os, const struct ::xnvme_usfs_cache &obj)
 {
 	return os << xnvme_usfs::yaml(obj);
 }

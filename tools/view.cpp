@@ -15,6 +15,7 @@
 #include <dirent.h>
 #include <sys/mount.h>
 #include <ufuse.h>
+#include <unistd.h>
 
 namespace xnvme_usfs {
 
@@ -56,6 +57,9 @@ void Server::ViewDeleter::operator()(ViewState *v) const {
 
 Server::~Server() {
 	CloseView();
+	if (cache_fd >= 0) {
+		close(cache_fd);
+	}
 }
 
 void Server::OpenView(const std::string &mountpoint) {

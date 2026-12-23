@@ -10,7 +10,7 @@ This page describes why xnvme usfs is built the way it is. The pages under
 Concepts specify the parts in detail: [pools](concepts/pools.md),
 [extents](concepts/extents.md), [leases and commits](concepts/leases.md), the
 [server and its protocol](concepts/server.md), the [view](concepts/view.md),
-[access to the drives](concepts/access.md) and
+[access to the drives](concepts/access.md), [the cache](concepts/cache.md) and
 [md RAID 0 members](concepts/md-raid0.md). The last section lists what the
 design names and the code does not implement.
 
@@ -454,8 +454,9 @@ blocks also needs md's geometry, and both XFS and md may move blocks.
 
 ## Small appends and the page cache
 
-xnvme usfs does direct I/O: every read and every write goes to the drive,
-except the appends that the append buffer holds. An engine on a kernel file
+Without the server's cache, xnvme usfs does direct I/O: every read and every
+write goes to the drive, except the appends that the append buffer holds. An
+engine on a kernel file
 system uses the page cache by default, and the page cache hides the drive's
 latency from the engine. An engine that relies on the page cache does not cache
 that data itself. On xnvme usfs the file layer buffers appends by default, and
@@ -495,7 +496,39 @@ gets the same deferral of its appends from the page cache. An engine that must
 not lose an append when its process crashes syncs it, or runs with
 `XNVME_USFS_APPEND_BUFFER=0`. The append buffer caches nothing for reads. An
 engine's own cache, RocksDB's block cache or DuckDB's buffer pool, serves
-those.
+those, and the server's cache where it has one.
+
+## The cache
+
+For reads, `xnvme usfs serve --cache-size` offers the part of a page cache that
+an engine needs where its own cache does not hold the data. The io_uring
+backend reads through the block device's page cache; on HOMI and io_uring_cmd
+nothing else caches, so a read that misses the engine's cache is a command to
+the drive where a kernel file system would serve it from memory. The cache
+is off by default and sized by the server, so that the memory an engine runs
+with does not change unless the pool's operator asks for it.
+
+The cache is shared by every client of the server, not kept per process. The
+data of a file survives the process that read it, as the page cache's does, so
+the next process that opens the file finds it cached, and all clients share
+one budget of memory. A page is keyed by its place on the member rather than
+by a file, so the cache needs no invalidation when the server frees an extent
+and leases it to another file: every write removes what it overwrites, and a
+page always holds what the drive holds. [The cache](concepts/cache.md)
+specifies the cache, its tokens and its locks.
+
+The cache is memory every client maps, so a client that dies can leave it
+halfway through a change. Each shard of the cache has a robust mutex, and the
+next process to lock the shard of a dead holder empties that shard. The server
+allocates the cache's memory when it starts, so a client's memory limit does
+not count it and a client cannot fail for want of it. A read of a page the
+cache misses costs one copy more than a direct read, from the read's buffer
+into the cache; a hit is one copy and no command.
+
+`uncached` in `struct xnvme_usfs_open_opts` bypasses the cache per handle, as
+`O_DIRECT` bypasses the page cache. An engine with a cache of its own, such as
+DuckDB's buffer pool, holds each page twice with the server's cache on, and an
+engine asks for direct I/O to avoid that.
 
 ## Memory and peer-to-peer
 
@@ -684,6 +717,8 @@ The design names the following, and the code does not have them:
 
 * read-ahead for scans, larger stripe-aligned spill writes, and asynchronous
   checkpoint writes
+* filling the cache with a write's data, so that a read after a write reads
+  from the cache
 * a wait mode that sleeps until the kernel wakes the thread on the kernel
   backends, which would be selected like `XNVME_USFS_POLL_MODE` and not by
   backend

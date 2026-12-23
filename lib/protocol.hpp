@@ -15,7 +15,7 @@
 
 namespace xnvme_usfs {
 
-constexpr uint32_t PROTOCOL_VERSION = 1;
+constexpr uint32_t PROTOCOL_VERSION = 2;
 constexpr uint32_t MAX_FRAME = 64U << 20;
 constexpr uint32_t MAX_LEASE = 4096;
 
@@ -59,6 +59,10 @@ struct Hello {
 	uint64_t extent_size;
 	uint64_t data_offset;
 	std::vector<std::string> members;
+	//! The bytes of the pool's cache, 0 where the server has none. Where it has one, the server passes the cache's
+	//! memfd with the response, and the Client holds it in 'cache_fd'; every client of the pool then uses the cache.
+	uint64_t cache_bytes = 0;
+	int cache_fd = -1;
 };
 
 struct Opened {
@@ -133,6 +137,10 @@ struct PoolStats {
 void SendFrame(int fd, const std::vector<uint8_t> &body);
 //! Receives one frame into `body`. False on a clean end of stream before a frame starts.
 bool RecvFrame(int fd, std::vector<uint8_t> &body);
+//! Passes the descriptor 'pass' over the socket 'fd', with one byte, as SCM_RIGHTS.
+void SendFd(int fd, int pass);
+//! Receives a descriptor that SendFd passed. Throws EPROTO where the byte comes without one.
+int RecvFd(int fd);
 
 //! A connection to the pool's server. Calls are serialised, so one client may be shared between threads.
 class Client {

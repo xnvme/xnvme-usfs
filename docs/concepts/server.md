@@ -78,7 +78,7 @@ The first request on a connection must be `HELLO`; any other request before
 
 | Code | Operation | Arguments | Results |
 |--|--|--|--|
-| 1 | `HELLO` | protocol version (32 bits, 1), pool name | extent size, data offset, member names (a 32-bit count and a string each) |
+| 1 | `HELLO` | protocol version (32 bits, 2), pool name | extent size, data offset, member names (a 32-bit count and a string each), the bytes of the cache's pages (0 for none) |
 | 2 | `OPEN` | name, flags (32 bits: 1 create, 2 truncate, 4 exclusive) | handle, size, extents |
 | 3 | `CLOSE` | handle, size | none |
 | 4 | `LEASE` | handle, count (32 bits, 1 to 4096) | the new extents |
@@ -100,7 +100,10 @@ Fields without a stated width are 64 bits. Handles, sizes and offsets are
 
 `HELLO` fails with `EPROTO` for another protocol version and with `ENOENT`
 when the server serves another pool. A client computes the location of file
-data on the members from the results of `HELLO` and the map of a file.
+data on the members from the results of `HELLO` and the map of a file. Where
+the server has a [cache](cache.md), the server sends one byte after the
+response to `HELLO`, which carries the cache's memfd as `SCM_RIGHTS`, and the
+client maps the cache from it.
 
 `LIST` takes the empty string as the name of the top directory. `LIST` returns
 the entries of one directory sorted by name in byte order, at most 4096 per

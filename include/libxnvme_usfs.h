@@ -58,7 +58,8 @@ struct xnvme_usfs_open_opts {
 	uint8_t create;    ///< Create the file where there is none
 	uint8_t truncate;  ///< Truncate the file to size 0
 	uint8_t exclusive; ///< With 'create', fail where the file exists
-	uint8_t rsvd[5];   ///< 0
+	uint8_t uncached;  ///< Reads through the handle bypass the pool's cache
+	uint8_t rsvd[4];   ///< 0
 };
 
 /** The pool as its server holds it */
@@ -68,6 +69,19 @@ struct xnvme_usfs_info {
 	uint64_t extent_size;
 	uint64_t generation;
 	uint64_t files;
+};
+
+/**
+ * The pool's cache, which 'xnvme usfs serve --cache-size' sets the size of, as this process uses it.
+ * Every read through a handle opened without 'uncached' of struct xnvme_usfs_open_opts, other
+ * than a direct read, goes through the cache. 'hits' and 'misses' count the pieces of such reads, each the part of a read
+ * within one extent, that the cache held whole and that were read from the drive.
+ */
+struct xnvme_usfs_cache {
+	uint64_t nbytes; ///< The bytes of the cache's pages, 0 where the server has no cache
+	uint64_t page;   ///< The bytes of one page, 0 where the server has no cache
+	uint64_t hits;
+	uint64_t misses;
 };
 
 /** The longest name of a file or directory in the pool, and of a member's path, without the NUL */
@@ -340,6 +354,18 @@ xnvme_usfs_rename(struct xnvme_usfs_session *s, const char *from, const char *to
  */
 int
 xnvme_usfs_info(struct xnvme_usfs_session *s, struct xnvme_usfs_info *info);
+/**
+ * Fills 'cache' with the pool's cache as this process uses it
+ *
+ * @param s The session
+ * @param[out] cache The cache
+ *
+ * @return 0 on success, a negative errno on failure
+ *
+ * @errno
+ */
+int
+xnvme_usfs_cache(struct xnvme_usfs_session *s, struct xnvme_usfs_cache *cache);
 
 /**
  * Fills 'members' with the pool's members, from the 'offset'th on, in the order of the pool

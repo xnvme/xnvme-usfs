@@ -68,6 +68,25 @@ std::vector<File::Piece> File::Pieces(uint64_t nbytes, uint64_t offset) {
 
 static void RequestDone(Completion *c, void *arg) {
 	auto r = static_cast<Request *>(arg);
+	if (r->cache) {
+		for (auto &w : r->written) {
+			r->cache->Drop(w.member, w.offset, w.nbytes);
+		}
+		uint64_t page = r->cache->Page();
+		for (auto &f : r->fills) {
+			if (c->status) {
+				break;
+			}
+			for (size_t i = 0; i < f.tokens.size(); i++) {
+				r->cache->Put(f.member, f.offset + i * page, f.pages + i * page, f.tokens[i]);
+			}
+			if (f.bounce) {
+				memcpy(f.to, f.pages + f.skip, f.copy);
+			}
+		}
+		r->fills.clear();
+		r->written.clear();
+	}
 	r->status = c->status;
 	r->done = true;
 }
@@ -82,6 +101,9 @@ void File::Start(Request &r) {
 	r.status = 0;
 	r.result = 0;
 	r.members.clear();
+	r.cache = session->cache.get();
+	r.fills.clear();
+	r.written.clear();
 	r.completion = Completion();
 	r.completion.done = RequestDone;
 	r.completion.arg = &r;
@@ -155,6 +177,8 @@ void File::Start(Request &r) {
 		for (auto &p : pieces) {
 			if (p.hole) {
 				memset(bytes + at, 0, p.nbytes);
+			} else if (r.cache && r.op == Io::READ && !r.direct && !r.uncached) {
+				ReadCached(r, p, bytes + at);
 			} else {
 				auto &m = session->MemberOf(p.extent);
 				if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
@@ -166,6 +190,10 @@ void File::Start(Request &r) {
 				} else if (r.op == Io::READ) {
 					m.BeginRead(bytes + at, p.nbytes, where, &r.completion);
 				} else {
+					if (r.cache) {
+						r.cache->Drop(ExtentMember(p.extent), where, p.nbytes);
+						r.written.push_back({ExtentMember(p.extent), where, p.nbytes});
+					}
 					m.BeginWrite(bytes + at, p.nbytes, where, &r.completion);
 				}
 			}
@@ -193,6 +221,54 @@ void File::Start(Request &r) {
 	}
 }
 
+void File::ReadCached(Request &r, const Piece &p, uint8_t *out) {
+	auto &cache = *session->cache;
+	uint64_t page = cache.Page();
+	uint32_t member = ExtentMember(p.extent);
+	uint64_t where = session->OffsetOf(p.extent, p.within);
+	uint64_t lo = where / page * page;
+	uint64_t hi = (where + p.nbytes + page - 1) / page * page;
+	std::vector<uint64_t> tokens((hi - lo) / page);
+	bool held = true;
+	for (size_t i = 0; i < tokens.size(); i++) {
+		uint64_t at = lo + i * page;
+		if (held) {
+			uint64_t from = std::max(at, where);
+			uint64_t to = std::min(at + page, where + p.nbytes);
+			held = cache.Get(member, at, out + (from - where), uint32_t(from - at), uint32_t(to - from), &tokens[i]);
+		} else {
+			tokens[i] = cache.Token(member, at);
+		}
+	}
+	if (held) {
+		session->cache_hits++;
+		return;
+	}
+	session->cache_misses++;
+	// The pages are read whole, into the caller's buffer where the piece is whole pages
+	Request::Fill f = {};
+	f.member = member;
+	f.offset = lo;
+	f.nbytes = hi - lo;
+	f.tokens = std::move(tokens);
+	if (lo == where && hi == where + p.nbytes) {
+		f.pages = out;
+	} else {
+		f.bounce.reset(new uint8_t[hi - lo], std::default_delete<uint8_t[]>());
+		f.pages = f.bounce.get();
+		f.to = out;
+		f.skip = where - lo;
+		f.copy = p.nbytes;
+	}
+	auto &m = session->MemberOf(p.extent);
+	if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
+		r.members.push_back(&m);
+	}
+	r.fills.push_back(std::move(f));
+	auto &fill = r.fills.back();
+	m.BeginRead(fill.pages, fill.nbytes, fill.offset, &r.completion);
+}
+
 void File::LeaseTo(uint64_t end) {
 	uint64_t need = (end + session->extent_size - 1) / session->extent_size;
 	uint64_t had = extents.size();
@@ -218,14 +294,18 @@ void File::ZeroRange(uint64_t from, uint64_t to) {
 	auto bytes = [&](uint64_t at, uint64_t end) {
 		std::vector<uint8_t> zeros(end - at, 0);
 		for (auto &p : Pieces(end - at, at)) {
-			session->MemberOf(p.extent).Write(zeros.data(), p.nbytes, session->OffsetOf(p.extent, p.within));
+			session->Overwrite(p.extent, p.within, p.nbytes, [&]() {
+				session->MemberOf(p.extent).Write(zeros.data(), p.nbytes, session->OffsetOf(p.extent, p.within));
+			});
 		}
 	};
 	if (head > from) {
 		bytes(from, head);
 	}
 	for (auto &p : Pieces(tail - head, head)) {
-		session->MemberOf(p.extent).Zero(session->OffsetOf(p.extent, p.within), p.nbytes);
+		session->Overwrite(p.extent, p.within, p.nbytes, [&]() {
+			session->MemberOf(p.extent).Zero(session->OffsetOf(p.extent, p.within), p.nbytes);
+		});
 	}
 	if (to > tail) {
 		bytes(tail, to);
@@ -307,8 +387,18 @@ void File::WriteStage() {
 	c.outstanding = 1;
 	std::vector<Member *> used;
 	uint64_t at = 0;
+	auto pieces = Pieces(padded, stage_at);
+	// The pool's cache drops the blocks before the write starts and again once it has completed
+	auto drop = [&]() {
+		for (auto &p : pieces) {
+			if (session->cache) {
+				session->cache->Drop(ExtentMember(p.extent), session->OffsetOf(p.extent, p.within), p.nbytes);
+			}
+		}
+	};
+	drop();
 	try {
-		for (auto &p : Pieces(padded, stage_at)) {
+		for (auto &p : pieces) {
 			auto &m = session->MemberOf(p.extent);
 			if (std::find(used.begin(), used.end(), &m) == used.end()) {
 				used.push_back(&m);
@@ -324,6 +414,7 @@ void File::WriteStage() {
 			} catch (Error &) { // NOLINT: the first failure is the one passed on
 			}
 		}
+		drop();
 		throw;
 	}
 	c.outstanding--;
@@ -341,6 +432,7 @@ void File::WriteStage() {
 		    return !l->c->outstanding;
 	    },
 	    &landing);
+	drop();
 	if (c.status) {
 		Fail(c.status, "xnvme usfs: writing %llu bytes at %llu to '%s' failed: %s", (unsigned long long)padded,
 		     (unsigned long long)stage_at, name.c_str(), c.why.c_str());
@@ -378,9 +470,10 @@ void Wait(Request &r) {
 	    WaitClass(r.nbytes), [](void *arg) { return Poll(*static_cast<Request *>(arg)); }, &r);
 }
 
-uint64_t File::Read(void *buffer, uint64_t nbytes, uint64_t offset) {
+uint64_t File::Read(void *buffer, uint64_t nbytes, uint64_t offset, bool uncached) {
 	Request r;
 	r.op = Io::READ;
+	r.uncached = uncached;
 	r.buf = buffer;
 	r.nbytes = nbytes;
 	r.offset = offset;
@@ -448,6 +541,9 @@ Session::Session(const std::string &pool_p, const std::string &socket_path_p, co
 	for (auto &m : client.Pool().members) {
 		members.push_back(std::unique_ptr<Member>(new Member(m, access)));
 		block_size = std::max(block_size, members.back()->BlockSize());
+	}
+	if (client.Pool().cache_fd >= 0) {
+		cache.reset(new Cache(client.Pool().cache_fd));
 	}
 	auto buffer = getenv("XNVME_USFS_APPEND_BUFFER");
 	buffer_appends = !buffer || strcmp(buffer, "0") != 0;
