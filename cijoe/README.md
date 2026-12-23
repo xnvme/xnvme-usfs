@@ -80,8 +80,11 @@ Neither workflow runs the test suites of the file system itself. Those are
 
 The workflow `xnvme-usfs-perf` compares xnvme usfs's backends with XFS on
 one drive of a lab host, in about 20 minutes. It runs the same DuckDB and
-RocksDB workloads four times: on xnvme usfs through HOMI and uPCIe, through
-io_uring_cmd, and through io_uring, then on XFS without xnvme usfs. It then
+RocksDB workloads five times: on xnvme usfs through HOMI and uPCIe, without and
+with the server's cache, through io_uring_cmd, and through io_uring, then on
+XFS without xnvme usfs. With the cache, the engine's memory limit is smaller by
+the size of the cache, so that both together have the memory that the engine and
+the page cache have on XFS. The workflow then
 runs the RocksDB workloads on XFS with O_DIRECT, since DuckDB has no setting
 for it. For each workload it records the time, the CPU time that the whole
 host was busy for, which includes the server of xnvme usfs and the HOMI
