@@ -9,7 +9,6 @@ The same DuckDB and RocksDB workloads, small enough for a run of minutes, on one
   homi                xnvme usfs through HOMI and uPCIe, the drive on vfio-pci
   homi_cache          homi, with the server's cache of xnvme_usfs.perf.cache_size, CACHE_SIZE by default
   io_uring_cmd        xnvme usfs passing NVMe commands through the namespace's character device, the drive on nvme
-  io_uring_cmd_cache  io_uring_cmd, with the server's cache as on homi_cache
   io_uring            xnvme usfs on the namespace's block device, through the page cache
   xfs                 DuckDB and RocksDB on XFS on the namespace, without xnvme usfs
   xfs_direct          RocksDB on XFS with O_DIRECT for its reads, flushes and compactions; DuckDB has no such setting
@@ -22,8 +21,9 @@ again with XNVME_USFS_APPEND_BUFFER=0, as fillthrough. DuckDB runs in a systemd 
 MemoryMax is the limit plus HEADROOM_GIB and db_bench in one of ROCKSDB_MEMORY, both without swap, so the page cache
 of the io_uring and xfs rungs holds what fits in that memory and no more. Before each DuckDB query and before
 readrandom, the page cache of the database's files is dropped on xfs and that of the block device on io_uring, and
-'xnvme usfs drop-cache' empties the server's cache on the cache rungs. The server allocates its cache when it starts,
-so the cache's memory is outside the scopes' MemoryMax.
+'xnvme usfs drop-cache' empties the server's cache on homi_cache. The server allocates its cache when it starts, outside
+the scopes, so homi_cache's scopes have a MemoryMax smaller by the size of the cache: engine and cache together may then
+use what the engine and the page cache may on xfs and io_uring.
 
 Every workload is timed, and the host's busy CPU time (user, nice, system, irq, softirq and steal in /proc/stat) is
 counted over it: on the xnvme usfs rungs it includes 'xnvme usfs serve' and on homi the HOMI server, and the idle
@@ -64,12 +64,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 from xnvme_usfs_build import built, paths  # noqa: E402
 from xnvme_usfs_homi import homi_running, start, units  # noqa: E402
 
-RUNGS = ("homi", "homi_cache", "io_uring_cmd", "io_uring_cmd_cache", "io_uring", "xfs", "xfs_direct")
+RUNGS = ("homi", "homi_cache", "io_uring_cmd", "io_uring", "xfs", "xfs_direct")
 XFS_RUNGS = ("xfs", "xfs_direct")
 #: Each cache rung, and the rung it is with the server's cache
-CACHE_RUNGS = {"homi_cache": "homi", "io_uring_cmd_cache": "io_uring_cmd"}
-#: The MemoryMax of db_bench's scope, ROCKSDB_MEMORY, which also bounds the page cache of the xfs and io_uring rungs
-CACHE_SIZE = "512M"
+CACHE_RUNGS = {"homi_cache": "homi"}
+#: Taken from the MemoryMax of the scopes on the cache rungs. db_bench gets the other half of ROCKSDB_MEMORY
+CACHE_SIZE = "256M"
 IDLE = 5
 SF = 100
 QUERIES = [1, 18]
@@ -212,6 +212,13 @@ def prepare(cijoe):
     return err
 
 
+def nbytes(size):
+    """The bytes of a size as systemd and 'xnvme usfs' take it, a number with a K, M, G or T suffix or none"""
+    size = str(size)
+    unit = "KMGT".find(size[-1].upper()) + 1
+    return int(size[:-1] if unit else size) << 10 * unit
+
+
 def program(cijoe, rung, dev, mnt):
     """The shell program of the workloads on rung; dev is the block device whose page cache is dropped, on io_uring"""
     queries = [int(q) for q in conf(cijoe, "queries", QUERIES)]
@@ -220,7 +227,9 @@ def program(cijoe, rung, dev, mnt):
     num = int(conf(cijoe, "rocksdb_num", ROCKSDB_NUM))
     reads = int(conf(cijoe, "rocksdb_reads", ROCKSDB_READS))
     cache = int(conf(cijoe, "rocksdb_cache", ROCKSDB_CACHE))
-    memory = str(conf(cijoe, "rocksdb_memory", ROCKSDB_MEMORY))
+    held = nbytes(conf(cijoe, "cache_size", CACHE_SIZE)) if rung in CACHE_RUNGS else 0
+    memory = nbytes(conf(cijoe, "rocksdb_memory", ROCKSDB_MEMORY)) - held
+    query_memory = (gib + HEADROOM_GIB << 30) - held
     synced = int(conf(cijoe, "synced_num", SYNCED_NUM))
     profile = str(conf(cijoe, "profile", "")).lower() not in ("", "0", "false")
     usfs = rung not in XFS_RUNGS
@@ -274,7 +283,7 @@ def program(cijoe, rung, dev, mnt):
         " awk -v l=$l -v rc=$rc -v t0=$t0 -v t1=$t1 -v c0=$c0 -v c1=$c1 -v clk=$CLK"
         " 'BEGIN{printf \"== measured %s rc=%d wall=%.3f cpu=%.3f\\n\", l, rc, t1 - t0, (c1 - c0) / clk}'; top $l;"
         " profile_stop $l; return $rc; }",
-        "query() { " + drop_db + f"; {scope} -p MemoryMax={gib + HEADROOM_GIB}G build/release/duckdb -init /dev/null"
+        "query() { " + drop_db + f"; {scope} -p MemoryMax={query_memory} build/release/duckdb -init /dev/null"
         " -c \".read $1\" > $work/out 2>&1; rc=$?; grep '^Run Time' $work/out; [ $rc = 0 ] || tail -n 5 $work/out;"
         " return $rc; }",
         # bash's time reports db_bench's own user and system time; db_bench's stderr goes past it on fd 3

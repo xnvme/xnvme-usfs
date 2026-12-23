@@ -3,10 +3,9 @@
 ---
 doc: |
   A short comparison of xnvme usfs's backends and XFS on one drive of a lab host: TPC-H queries in DuckDB and RocksDB's
-  db_bench on xnvme usfs through HOMI and io_uring_cmd, each without and with the server's cache, and io_uring, then
-  on XFS, then db_bench on XFS with O_DIRECT. It
-  takes the host, builds, measures each rung, gives the drive back and writes artifacts/perf.md. The script
-  xnvme_usfs_perf describes the workloads and the figures. The drive is overwritten.
+  db_bench on xnvme usfs through HOMI, without and with the server's cache, io_uring_cmd and io_uring, then on XFS, then
+  db_bench on XFS with O_DIRECT. It takes the host, builds, measures each rung, gives the drive back and writes
+  artifacts/perf.md. The script xnvme_usfs_perf describes the workloads and the figures. The drive is overwritten.
 
     cijoe workflows/xnvme-usfs-perf.yaml -c configs/perf-host.toml -o cijoe-output-perf
 
@@ -55,12 +54,6 @@ steps:
   with:
     action: rung
     rung: io_uring_cmd
-
-- name: io_uring_cmd_cache
-  uses: xnvme_usfs_perf
-  with:
-    action: rung
-    rung: io_uring_cmd_cache
 
 - name: io_uring
   uses: xnvme_usfs_perf
