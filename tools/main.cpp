@@ -49,6 +49,8 @@ struct Args {
 	std::string view;
 	//! The bytes of the pool's cache, 0 for none
 	uint64_t cache_size = 0;
+	//! A read of more bytes misses the cache without filling it; 0 where every read fills it
+	uint64_t cache_fill_max = Cache::DEFAULT_FILL_MAX;
 	//! Serve returns when the view is unmounted. ParseMount sets it, for the daemon that mount.xnvme-usfs starts.
 	bool stop_with_view = false;
 };
@@ -59,19 +61,20 @@ struct Args {
 	fprintf(asked ? stdout : stderr,
 	        "usage: xnvme usfs mkfs  --pool NAME --member MEMBER... ACCESS [--extent-size BYTES] [--overwrite]\n"
 	        "       xnvme usfs serve --pool NAME --member MEMBER... ACCESS [--socket PATH] [--view DIR]\n"
-	        "                        [--cache-size BYTES] [--trace]\n"
+	        "                        [--cache-size BYTES [--cache-fill-max BYTES]] [--trace]\n"
 	        "       xnvme usfs info  --pool NAME --member MEMBER... ACCESS\n"
 	        "       xnvme usfs cp POOL in LOCAL NAME | xnvme usfs cp POOL out NAME LOCAL\n"
 	        "       xnvme usfs drop-cache POOL\n"
 	        "       mkfs.xnvme-usfs [-L NAME] [-E EXTENT_SIZE] [-f] [-H N] MEMBER...\n"
-	        "       mount.xnvme-usfs MEMBER DIR [-o homi=N,socket=PATH,cache=BYTES,trace]\n"
+	        "       mount.xnvme-usfs MEMBER DIR [-o homi=N,socket=PATH,cache=BYTES,cache_fill_max=BYTES,trace]\n"
 	        "members are controllers held by 'homi serve' under the HOMI id N, or partition K of a controller's\n"
 	        "GPT as BDF/pK, of type a04faa88-135a-4457-b8f6-db8bbaf344b8; sizes take a K, M, G or T suffix; the\n"
 	        "socket defaults to /run/xnvme-usfs/NAME.sock; the HOMI id to XNVME_USFS_HOMI_ID. ACCESS is --homi-id N, or\n"
 	        "--backend io_uring, io_uring_direct or io_uring_cmd with members a namespace's block device, or its\n"
 	        "character device for io_uring_cmd, through the kernel's nvme driver; the backend defaults to\n"
 	        "XNVME_USFS_BACKEND, else upcie; --cache-size makes a cache of the pool's data that every client of the\n"
-	        "server reads through, and the server has none without it\n");
+	        "server reads through, and the server has none without it; a read of more than --cache-fill-max bytes,\n"
+	        "128K by default, reads past the cache without filling it, and with 0 every read fills it\n");
 	exit(asked ? 0 : 64);
 }
 
@@ -168,6 +171,8 @@ static Args ParseMount(int argc, char **argv) {
 					a.socket = o.substr(7);
 				} else if (o.rfind("cache=", 0) == 0) {
 					a.cache_size = ParseSize(o.c_str() + 6);
+				} else if (o.rfind("cache_fill_max=", 0) == 0) {
+					a.cache_fill_max = ParseSize(o.c_str() + 15);
 				} else if (o == "trace") {
 					a.trace = true;
 				}
@@ -239,6 +244,8 @@ static Args Parse(int argc, char **argv) {
 			a.extent_size = ParseSize(val);
 		} else if (opt == "--cache-size") {
 			a.cache_size = ParseSize(val);
+		} else if (opt == "--cache-fill-max") {
+			a.cache_fill_max = ParseSize(val);
 		} else {
 			Usage();
 		}
@@ -317,7 +324,7 @@ static int Serve(const Args &a) {
 	Server server(Pool::Open(a.pool, a.members, a.access));
 	server.trace = a.trace;
 	if (a.cache_size) {
-		server.EnableCache(a.cache_size);
+		server.EnableCache(a.cache_size, a.cache_fill_max);
 	}
 	int lfd = Listen(a.socket);
 	if (!a.view.empty()) {

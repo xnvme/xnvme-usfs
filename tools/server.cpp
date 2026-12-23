@@ -268,7 +268,7 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 	Drop(*file, file->linked ? ExtentsFor(file->size) : 0);
 }
 
-void Server::EnableCache(uint64_t nbytes) {
+void Server::EnableCache(uint64_t nbytes, uint64_t fill_max) {
 	uint32_t page = 4096;
 	for (size_t m = 0; m < pool->MemberCount(); m++) {
 		page = std::max(page, pool->GetMember(m).BlockSize());
@@ -277,7 +277,7 @@ void Server::EnableCache(uint64_t nbytes) {
 		Fail(EINVAL, "xnvme usfs: the pool's extents of %llu bytes from %llu are not in pages of %u bytes for a cache",
 		     (unsigned long long)sb.extent_size, (unsigned long long)sb.data_offset, page);
 	}
-	cache_fd = Cache::Create(nbytes, page);
+	cache_fd = Cache::Create(nbytes, page, fill_max);
 	Cache mapped(cache_fd);
 	cache_bytes = mapped.Bytes();
 }

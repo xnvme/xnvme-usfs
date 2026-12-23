@@ -91,6 +91,16 @@ int main() {
 	int fd = Cache::Create(1 << 20, PAGE);
 	Cache c(fd);
 	CHECK(c.Page() == PAGE);
+	// Without a fill limit every read fills; with one, a read of more bytes does not, and each mapping reads the limit
+	CHECK(c.FillMax() == 0 && c.Fills(UINT64_MAX));
+	{
+		int limited = Cache::Create(1 << 20, PAGE, 8 * PAGE);
+		Cache l(limited);
+		Cache again(limited);
+		CHECK(l.FillMax() == 8 * PAGE && again.FillMax() == 8 * PAGE);
+		CHECK(l.Fills(1) && l.Fills(8 * PAGE) && !l.Fills(8 * PAGE + 1));
+		close(limited);
+	}
 	CHECK(c.Bytes() > 0 && c.Bytes() <= (1 << 20));
 	uint64_t pages = c.Bytes() / PAGE;
 

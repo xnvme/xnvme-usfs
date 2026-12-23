@@ -57,9 +57,10 @@ public:
 	//! committed stays in 'files'.
 	void Disconnect(int fd);
 
-	//! Creates the pool's cache, with as many pages as fit in 'nbytes', for every client. A page is the members'
-	//! largest block, at least 4 KiB. Throws EINVAL where the pool's extents do not start at multiples of a page.
-	void EnableCache(uint64_t nbytes);
+	//! Creates the pool's cache, with as many pages as fit in 'nbytes', for every client, which reads of more than
+	//! 'fill_max' bytes do not fill. A page is the members' largest block, at least 4 KiB. Throws EINVAL where the
+	//! pool's extents do not start at multiples of a page.
+	void EnableCache(uint64_t nbytes, uint64_t fill_max);
 	//! The cache's memfd, to pass to connection 'fd' after the response to its hello; -1 where the response was not
 	//! one, or the server has no cache.
 	int TakeCacheFor(int fd);

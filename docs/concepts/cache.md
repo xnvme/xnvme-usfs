@@ -32,6 +32,15 @@ Otherwise the library reads the piece's pages from the drive, into the
 caller's buffer where the piece is whole pages, and puts them into the cache
 when the read completes. The cache does not read ahead.
 
+A read of more bytes than `--cache-fill-max`, 128 KiB by default, is taken for
+a scan. A scan reads from the cache the pieces that it holds whole, but reads
+every other piece from the drive into the caller's buffer and puts nothing
+into the cache, so that a scan does not evict the pages that smaller reads use
+again. The default is above the block sizes RocksDB reads and below DuckDB's
+blocks of 256 KiB. With `--cache-fill-max 0` every read fills the cache. The
+server writes the limit into the cache's header, so every client applies the
+same limit.
+
 Every write to the drive removes the pages it covers from the cache, once
 before the write starts and again after it completes: writes of the engines,
 of the append buffer and the zeros that a write past the end or a truncate
@@ -67,7 +76,8 @@ page enters the cache without it.
 
 ## What the cache does not do
 
-The cache does not read ahead, and a write does not fill it. A reader of the
+The cache does not read ahead, a write does not fill it, and neither does a
+read of more than `--cache-fill-max` bytes. A reader of the
 [index](leases.md), which addresses the drives itself, does not use the cache;
 since every write reaches the drive, such a reader reads what the clients
 wrote.

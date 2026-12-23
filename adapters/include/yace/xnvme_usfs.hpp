@@ -405,6 +405,8 @@ json(std::string &out, const struct ::xnvme_usfs_cache &obj)
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.nbytes));
 	out += ", \"page\": ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.page));
+	out += ", \"fill_max\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.fill_max));
 	out += ", \"hits\": ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.hits));
 	out += ", \"misses\": ";
@@ -422,6 +424,10 @@ yaml(std::string &out, const struct ::xnvme_usfs_cache &obj, int indent)
 	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "page: ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.page));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "fill_max: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.fill_max));
 	out += '\n';
 	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "hits: ";

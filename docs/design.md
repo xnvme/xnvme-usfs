@@ -525,6 +525,11 @@ not count it and a client cannot fail for want of it. A read of a page the
 cache misses costs one copy more than a direct read, from the read's buffer
 into the cache; a hit is one copy and no command.
 
+A read of more than `--cache-fill-max` bytes does not fill the cache. Without
+the limit, a scan by an engine with a cache of its own, such as DuckDB's reads
+of 256 KiB blocks, copies every block into the cache and evicts pages that
+smaller reads use again.
+
 `uncached` in `struct xnvme_usfs_open_opts` bypasses the cache per handle, as
 `O_DIRECT` bypasses the page cache. An engine with a cache of its own, such as
 DuckDB's buffer pool, holds each page twice with the server's cache on, and an

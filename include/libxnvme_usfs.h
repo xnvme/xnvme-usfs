@@ -78,8 +78,9 @@ struct xnvme_usfs_info {
  * within one extent, that the cache held whole and that were read from the drive.
  */
 struct xnvme_usfs_cache {
-	uint64_t nbytes; ///< The bytes of the cache's pages, 0 where the server has no cache
-	uint64_t page;   ///< The bytes of one page, 0 where the server has no cache
+	uint64_t nbytes;   ///< The bytes of the cache's pages, 0 where the server has no cache
+	uint64_t page;     ///< The bytes of one page, 0 where the server has no cache
+	uint64_t fill_max; ///< A read of more bytes misses without filling the cache; 0 where every read fills it
 	uint64_t hits;
 	uint64_t misses;
 };

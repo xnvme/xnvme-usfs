@@ -178,7 +178,7 @@ void File::Start(Request &r) {
 			if (p.hole) {
 				memset(bytes + at, 0, p.nbytes);
 			} else if (r.cache && r.op == Io::READ && !r.direct && !r.uncached) {
-				ReadCached(r, p, bytes + at);
+				ReadCached(r, p, bytes + at, r.cache->Fills(r.nbytes));
 			} else {
 				auto &m = session->MemberOf(p.extent);
 				if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
@@ -221,7 +221,7 @@ void File::Start(Request &r) {
 	}
 }
 
-void File::ReadCached(Request &r, const Piece &p, uint8_t *out) {
+void File::ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill) {
 	auto &cache = *session->cache;
 	uint64_t page = cache.Page();
 	uint32_t member = ExtentMember(p.extent);
@@ -236,6 +236,8 @@ void File::ReadCached(Request &r, const Piece &p, uint8_t *out) {
 			uint64_t from = std::max(at, where);
 			uint64_t to = std::min(at + page, where + p.nbytes);
 			held = cache.Get(member, at, out + (from - where), uint32_t(from - at), uint32_t(to - from), &tokens[i]);
+		} else if (!fill) {
+			break;
 		} else {
 			tokens[i] = cache.Token(member, at);
 		}
@@ -245,6 +247,14 @@ void File::ReadCached(Request &r, const Piece &p, uint8_t *out) {
 		return;
 	}
 	session->cache_misses++;
+	auto &m = session->MemberOf(p.extent);
+	if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
+		r.members.push_back(&m);
+	}
+	if (!fill) {
+		m.BeginRead(out, p.nbytes, where, &r.completion);
+		return;
+	}
 	// The pages are read whole, into the caller's buffer where the piece is whole pages
 	Request::Fill f = {};
 	f.member = member;
@@ -260,13 +270,9 @@ void File::ReadCached(Request &r, const Piece &p, uint8_t *out) {
 		f.skip = where - lo;
 		f.copy = p.nbytes;
 	}
-	auto &m = session->MemberOf(p.extent);
-	if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
-		r.members.push_back(&m);
-	}
 	r.fills.push_back(std::move(f));
-	auto &fill = r.fills.back();
-	m.BeginRead(fill.pages, fill.nbytes, fill.offset, &r.completion);
+	auto &added = r.fills.back();
+	m.BeginRead(added.pages, added.nbytes, added.offset, &r.completion);
 }
 
 void File::LeaseTo(uint64_t end) {
