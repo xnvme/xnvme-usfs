@@ -52,7 +52,8 @@ GFLAGS = "https://github.com/gflags/gflags/archive/refs/tags/v2.2.2.tar.gz"
 MESON = {
     "xnvme": ("-Dwith-spdk=disabled -Dwith-libvfn=disabled -Dwith-cuda=disabled -Dwith-hip=disabled"
               " -Dexamples=false -Dtests=false -Dsystemd=disabled"),
-    "fs": "-Dtests=false -Dsystemd=disabled -Ddmabuf=enabled",
+    # The test programs, for xnvme_usfs_test's capi suite
+    "fs": "-Dtests=true -Dsystemd=disabled -Ddmabuf=enabled",
 }
 
 

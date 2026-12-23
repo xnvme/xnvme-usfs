@@ -12,6 +12,8 @@ pools of one member each:
   duckdb-suite  DuckDB's own storage tests with each test's database and temporary files on the pool
   behind        the DuckDB extension's writes behind
   bench         xnvme-usfs-bench, every workload synchronous and asynchronous, briefly, with every sector checked
+  capi          tests/capi.c on the C interface: with appends written through, with appends held until a sync, and on
+                a pool of 64 MiB extents instead of the harness's 1 MiB
   rocksdb       RocksDB through the plugin: its file system and basic database tests, and db_bench
   two-engines   DuckDB and RocksDB on one pool at once, each database checked after
   two-pools     one DuckDB process with a database on each of two pools, a pool to each member
@@ -40,6 +42,9 @@ SUITES = {
     "duckdb-suite": "test/duckdb-suite.sh $PWD/test/configs/xnvme_usfs.json",
     "behind": "test/with-xnvme-usfs.sh ./build/release/extension/xnvme_usfs/behind_test ci",
     "bench": "test/with-xnvme-usfs.sh test/bench.sh",
+    "capi": "XNVME_USFS_APPEND_BUFFER=0 test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
+            " && test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
+            " && XNVME_USFS_EXTENT_SIZE=64M test/with-xnvme-usfs.sh xnvme test usfs-capi ci",
     "rocksdb": "test/with-xnvme-usfs.sh test/rocksdb.sh",
     "two-engines": "test/with-xnvme-usfs.sh test/two-engines.sh",
     "two-pools": "test/two-pools.sh",
