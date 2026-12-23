@@ -95,8 +95,8 @@ file into memory when the file is opened, and serves reads from that copy.
 
 ## Writing
 
-`NewWritableFile()` opens the file with
-`XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC`, and `WritableFile::Append()` writes at
+`NewWritableFile()` opens the file with `create` and `truncate` set in
+`struct xnvme_usfs_open_opts`, and `WritableFile::Append()` writes at
 the file's size with `xnvme_usfs_pwrite()`. RocksDB's `Flush()` does nothing.
 `Sync()` calls `xnvme_usfs_fsync()`, which commits the file:
 

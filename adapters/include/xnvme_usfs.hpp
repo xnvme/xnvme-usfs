@@ -50,7 +50,8 @@ public:
 	Session(const Session &) = delete;
 	Session &operator=(const Session &) = delete;
 
-	std::shared_ptr<File> Open(const std::string &name, uint32_t flags);
+	//! Opens 'name' as 'opts' says; the default opens a file that exists.
+	std::shared_ptr<File> Open(const std::string &name, const ::xnvme_usfs_open_opts &opts = {});
 
 	//! 'kind' is 0 where the pool has no such name; the size of a file open in this process is its live one.
 	::xnvme_usfs::stat Stat(const std::string &name) {
@@ -224,9 +225,9 @@ private:
 	std::shared_ptr<std::string> id;
 };
 
-inline std::shared_ptr<File> Session::Open(const std::string &name, uint32_t flags) {
+inline std::shared_ptr<File> Session::Open(const std::string &name, const ::xnvme_usfs_open_opts &opts) {
 	std::lock_guard<std::mutex> guard(ids_lock);
-	auto file = Checked([&]() { return session.open(name, flags); });
+	auto file = Checked([&]() { return session.open(name, opts); });
 	auto &known = ids[name];
 	auto id = known.lock();
 	if (!id) {

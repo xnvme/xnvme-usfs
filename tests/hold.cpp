@@ -31,7 +31,7 @@ int main(int argc, char **argv) {
 		Access access;
 		access.homi_id = homi ? uint32_t(strtoul(homi, nullptr, 10)) : 0;
 		auto session = std::make_shared<Session>(argv[1], std::string(dir) + "/" + argv[1] + ".sock", access);
-		auto file = session->Open(argv[2], OPEN_CREATE);
+		auto file = session->Open(argv[2], OpenOptions{true, false, false});
 		file->Write(argv[3], strlen(argv[3]), 0);
 		file->Sync();
 		printf("held\n");

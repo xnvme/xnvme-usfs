@@ -53,7 +53,7 @@ static const IndexedFile *Find(const Index &ix, const std::string &name) {
 
 //! Writes 'name' with 'extents' leased and 'size' committed, and returns what was leased.
 static std::vector<ExtentAddr> Write(Client &c, const std::string &name, uint32_t extents, uint64_t size) {
-	auto o = c.Open(name, OPEN_CREATE | OPEN_TRUNCATE);
+	auto o = c.Open(name, OpenOptions{true, true, false});
 	auto got = c.Lease(o.handle, extents);
 	c.Commit(o.handle, size);
 	c.Close(o.handle, size);

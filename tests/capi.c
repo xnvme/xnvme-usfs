@@ -34,6 +34,10 @@
 
 static int failures;
 
+// The options of the opens that create a file where there is none, and that also truncate it
+static const struct xnvme_usfs_open_opts CREATE = {.create = 1};
+static const struct xnvme_usfs_open_opts REPLACE = {.create = 1, .truncate = 1};
+
 #define CHECK(cond)                                                                \
 	do {                                                                       \
 		if (!(cond)) {                                                     \
@@ -169,12 +173,12 @@ main(int argc, char **argv)
 		struct xnvme_usfs_file *o = NULL, *g = NULL;
 
 		memset(old, 0xa5, span);
-		CHECK(xnvme_usfs_open(s, "capi/old", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &o) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/old", &REPLACE, &o) == 0);
 		CHECK(o && xnvme_usfs_pwrite(o, old, span, 0) == (ssize_t)span);
 		CHECK(o && xnvme_usfs_fsync(o) == 0);
 		CHECK(o && xnvme_usfs_close(o) == 0);
 		CHECK(xnvme_usfs_remove(s, "capi/old") == 0);
-		CHECK(xnvme_usfs_open(s, "capi/new", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &g) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/new", &REPLACE, &g) == 0);
 		if (g) {
 			CHECK(xnvme_usfs_pwrite(g, "x", 1, 3 * MIB + 5) == 1);
 			CHECK(reads_zeros(g, 0, 3 * MIB + 5));
@@ -196,9 +200,23 @@ main(int argc, char **argv)
 
 	// A file that does not exist is an error unless created, and leaves no file
 	f = (struct xnvme_usfs_file *)s;
-	CHECK(xnvme_usfs_open(s, "capi/missing", 0, &f) == -ENOENT && f == NULL);
+	CHECK(xnvme_usfs_open(s, "capi/missing", NULL, &f) == -ENOENT && f == NULL);
+	// An exclusive create fails where the file exists, and options with a reserved byte set fail
+	{
+		struct xnvme_usfs_file *x = NULL;
+		const struct xnvme_usfs_open_opts excl = {.create = 1, .exclusive = 1};
+		const struct xnvme_usfs_open_opts rsvd = {.rsvd = {0, 0, 0, 0, 1}};
 
-	CHECK(xnvme_usfs_open(s, "capi/data", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &f) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/excl", &excl, &x) == 0 && x != NULL);
+		CHECK(x && xnvme_usfs_close(x) == 0);
+		x = NULL;
+		CHECK(xnvme_usfs_open(s, "capi/excl", &excl, &x) == -EEXIST && x == NULL);
+		CHECK(xnvme_usfs_open(s, "capi/excl", &rsvd, &x) == -EINVAL && x == NULL);
+		CHECK(strstr(xnvme_usfs_errmsg(), "reserved") != NULL);
+		CHECK(xnvme_usfs_remove(s, "capi/excl") == 0);
+	}
+
+	CHECK(xnvme_usfs_open(s, "capi/data", &REPLACE, &f) == 0);
 	CHECK(f != NULL);
 	if (!f) {
 		return 1;
@@ -275,7 +293,7 @@ main(int argc, char **argv)
 
 	// Reopened, the file holds what was synced
 	f = NULL;
-	CHECK(xnvme_usfs_open(s, "capi/data", 0, &f) == 0);
+	CHECK(xnvme_usfs_open(s, "capi/data", NULL, &f) == 0);
 	CHECK(f != NULL && xnvme_usfs_size(f) == MIB);
 	if (f) {
 		CHECK(xnvme_usfs_pread(f, in, MIB, 0) == MIB && memcmp(in, out, MIB) == 0);
@@ -324,7 +342,7 @@ main(int argc, char **argv)
 			log[i] = (unsigned char)(i * 7 + 3);
 		}
 		struct xnvme_usfs_file *l = NULL;
-		CHECK(xnvme_usfs_open(s, "capi/log", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &l) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/log", &REPLACE, &l) == 0);
 		CHECK(l != NULL);
 		for (size_t i = 0; l && i < count; i++) {
 			CHECK(xnvme_usfs_pwrite(l, log + i * rec, rec, i * rec) == (ssize_t)rec);
@@ -338,7 +356,7 @@ main(int argc, char **argv)
 		}
 
 		l = NULL;
-		CHECK(xnvme_usfs_open(s, "capi/log", 0, &l) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/log", NULL, &l) == 0);
 		CHECK(l != NULL && xnvme_usfs_size(l) == (int64_t)total);
 		CHECK(l && xnvme_usfs_pwrite(l, log + total, 1000, total) == 1000);
 		CHECK(l && xnvme_usfs_pread(l, back, total + 1000, 0) == (ssize_t)(total + 1000));
@@ -374,7 +392,7 @@ main(int argc, char **argv)
 			data[i] = (unsigned char)(i * 13 + 5);
 		}
 		struct xnvme_usfs_file *l = NULL;
-		CHECK(xnvme_usfs_open(s, "capi/buffered", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC,
+		CHECK(xnvme_usfs_open(s, "capi/buffered", &REPLACE,
 				    &l) == 0);
 		CHECK(l != NULL);
 		size_t at = 0;
@@ -399,7 +417,7 @@ main(int argc, char **argv)
 		CHECK(l && xnvme_usfs_close(l) == 0);
 
 		l = NULL;
-		CHECK(xnvme_usfs_open(s, "capi/buffered", 0, &l) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/buffered", NULL, &l) == 0);
 		CHECK(l != NULL && xnvme_usfs_size(l) == (int64_t)(total + rec));
 		CHECK(l && xnvme_usfs_pread(l, back, total, 0) == (ssize_t)total &&
 		      memcmp(back, data, total) == 0);
@@ -424,7 +442,7 @@ main(int argc, char **argv)
 			data[i] = (unsigned char)((i * 29 + 11) ^ (i >> 9) ^ (i >> 17));
 		}
 		struct xnvme_usfs_file *d = NULL;
-		CHECK(xnvme_usfs_open(s, "capi/direct", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &d) ==
+		CHECK(xnvme_usfs_open(s, "capi/direct", &REPLACE, &d) ==
 		      0);
 		CHECK(d != NULL && dma != NULL && bs >= 512);
 		// More DMA memory than the HOMI's heap holds: NULL, and errno says why
@@ -519,7 +537,7 @@ main(int argc, char **argv)
 			mapped = mmap(NULL, 2 * MIB, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
 			reserved = mmap(NULL, 2 * MIB, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 			CHECK(data && mapped != MAP_FAILED && reserved != MAP_FAILED);
-			CHECK(xnvme_usfs_open(s, "capi/direct", 0, &d) == 0 && d != NULL);
+			CHECK(xnvme_usfs_open(s, "capi/direct", NULL, &d) == 0 && d != NULL);
 		}
 		if (d && fd >= 0 && data && mapped != MAP_FAILED && reserved != MAP_FAILED) {
 			err = xnvme_usfs_register_dmabuf(s, fd, reserved, XNVME_USFS_MEM_HOST);
@@ -573,7 +591,7 @@ main(int argc, char **argv)
 		      st.kind == XNVME_USFS_KIND_DIRECTORY);
 
 		struct xnvme_usfs_file *n = NULL;
-		CHECK(xnvme_usfs_open(s, "capi-names/a", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &n) ==
+		CHECK(xnvme_usfs_open(s, "capi-names/a", &REPLACE, &n) ==
 		      0);
 		CHECK(n != NULL);
 		if (n) {
@@ -636,7 +654,7 @@ main(int argc, char **argv)
 		CHECK(xnvme_usfs_stat(s, "capi-names/b", &st) == 0 &&
 		      st.kind == XNVME_USFS_KIND_FILE && st.size == 6);
 		n = NULL;
-		CHECK(xnvme_usfs_open(s, "capi-names/b", 0, &n) == 0);
+		CHECK(xnvme_usfs_open(s, "capi-names/b", NULL, &n) == 0);
 		CHECK(n != NULL);
 		if (n) {
 			CHECK(xnvme_usfs_pread(n, got, 6, 0) == 6 && memcmp(got, "hello!", 6) == 0);
@@ -696,18 +714,18 @@ main(int argc, char **argv)
 		struct xnvme_usfs_file *a1 = NULL, *a2 = NULL, *b1 = NULL, *found = NULL;
 		struct xnvme_usfs_stat st;
 		char got[8] = {0};
-		int flags = XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC;
+		const struct xnvme_usfs_open_opts *opts = &REPLACE;
 
 		// Removed while open: the handle still reads and writes the file, and the name is
 		// free for a new one
-		CHECK(xnvme_usfs_open(s, "capi-open/a", flags, &a1) == 0 && a1 != NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/a", opts, &a1) == 0 && a1 != NULL);
 		CHECK(a1 && xnvme_usfs_pwrite(a1, "hello", 5, 0) == 5);
 		CHECK(xnvme_usfs_remove(s, "capi-open/a") == 0);
 		CHECK(xnvme_usfs_stat(s, "capi-open/a", &st) == 0 && st.kind == 0 && st.size == 0);
 		CHECK(a1 && xnvme_usfs_pwrite(a1, "!", 1, 5) == 1);
 		CHECK(a1 && xnvme_usfs_pread(a1, got, 6, 0) == 6 && memcmp(got, "hello!", 6) == 0);
-		CHECK(xnvme_usfs_open(s, "capi-open/a", 0, &a2) == -ENOENT && a2 == NULL);
-		CHECK(xnvme_usfs_open(s, "capi-open/a", XNVME_USFS_O_CREATE, &a2) == 0 && a2 != NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/a", NULL, &a2) == -ENOENT && a2 == NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/a", &CREATE, &a2) == 0 && a2 != NULL);
 		CHECK(a2 && a2 != a1 && xnvme_usfs_size(a2) == 0);
 		CHECK(a1 && xnvme_usfs_size(a1) == 6);
 		CHECK(a1 && xnvme_usfs_fsync(a1) == 0);
@@ -720,7 +738,7 @@ main(int argc, char **argv)
 
 		// A second file renamed onto the open name: the first handle keeps the file it
 		// opened, which no name has any longer, and the second handle's file has the name
-		CHECK(xnvme_usfs_open(s, "capi-open/b", flags, &b1) == 0 && b1 != NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/b", opts, &b1) == 0 && b1 != NULL);
 		CHECK(b1 && xnvme_usfs_pwrite(b1, "bb", 2, 0) == 2);
 		CHECK(xnvme_usfs_rename(s, "capi-open/b", "capi-open/a") == 0);
 		CHECK(xnvme_usfs_stat(s, "capi-open/b", &st) == 0 && st.kind == 0);
@@ -731,7 +749,7 @@ main(int argc, char **argv)
 		CHECK(b1 && xnvme_usfs_pwrite(b1, "B", 1, 2) == 1);
 		// The size of the name is that of the file open under it, not yet synced
 		CHECK(xnvme_usfs_stat(s, "capi-open/a", &st) == 0 && st.size == 3);
-		CHECK(xnvme_usfs_open(s, "capi-open/a", 0, &found) == 0 && found != NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/a", NULL, &found) == 0 && found != NULL);
 		CHECK(found && xnvme_usfs_pread(found, got, 8, 0) == 3 &&
 		      memcmp(got, "bbB", 3) == 0);
 		CHECK(found && xnvme_usfs_close(found) == 0);
@@ -739,7 +757,7 @@ main(int argc, char **argv)
 		CHECK(b1 && xnvme_usfs_fsync(b1) == 0);
 		CHECK(b1 && xnvme_usfs_close(b1) == 0);
 		found = NULL;
-		CHECK(xnvme_usfs_open(s, "capi-open/a", 0, &found) == 0 && found != NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/a", NULL, &found) == 0 && found != NULL);
 		CHECK(found && xnvme_usfs_pread(found, got, 8, 0) == 3 &&
 		      memcmp(got, "bbB", 3) == 0);
 
@@ -748,7 +766,7 @@ main(int argc, char **argv)
 		CHECK(xnvme_usfs_rmdir(s, "capi-open") == 0);
 		CHECK(xnvme_usfs_stat(s, "capi-open/a", &st) == 0 && st.kind == 0 && st.size == 0);
 		a1 = NULL;
-		CHECK(xnvme_usfs_open(s, "capi-open/a", 0, &a1) == -ENOENT && a1 == NULL);
+		CHECK(xnvme_usfs_open(s, "capi-open/a", NULL, &a1) == -ENOENT && a1 == NULL);
 		CHECK(found && xnvme_usfs_pread(found, got, 8, 0) == 3 &&
 		      memcmp(got, "bbB", 3) == 0);
 		CHECK(found && xnvme_usfs_close(found) == 0);
@@ -769,8 +787,8 @@ main(int argc, char **argv)
 		CHECK(strstr(xnvme_usfs_errmsg(), "xnvme_usfs_connect: 'pool' is NULL") != NULL);
 		CHECK(xnvme_usfs_connect(argv[1], NULL, NULL, 0, &t) == -EINVAL);
 		CHECK(xnvme_usfs_connect(argv[1], dir, NULL, 0, NULL) == -EINVAL);
-		CHECK(xnvme_usfs_open(s, NULL, 0, &none) == -EINVAL && none == NULL);
-		CHECK(xnvme_usfs_open(s, "capi/data", 0, NULL) == -EINVAL);
+		CHECK(xnvme_usfs_open(s, NULL, NULL, &none) == -EINVAL && none == NULL);
+		CHECK(xnvme_usfs_open(s, "capi/data", NULL, NULL) == -EINVAL);
 		CHECK(xnvme_usfs_stat(s, NULL, &st) == -EINVAL);
 		CHECK(xnvme_usfs_stat(s, "capi/data", NULL) == -EINVAL);
 		CHECK(xnvme_usfs_list(s, NULL, 0, NULL, 0, &cnt, &rem, &ver) == -EINVAL);

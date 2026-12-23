@@ -300,7 +300,9 @@ int main(int argc, char **argv) {
 	try {
 		auto session = std::make_shared<Session>(a.pool, a.socket_dir, "", a.homi_id);
 		bool write = a.workload == "randwrite" || a.workload == "seqwrite" || a.workload == "walsync";
-		auto file = session->Open(a.file, XNVME_USFS_O_CREATE);
+		::xnvme_usfs_open_opts opts = {};
+		opts.create = 1;
+		auto file = session->Open(a.file, opts);
 
 		// Reads need a file to read: written once, stamped, in large blocks
 		if (!write && file->Size() < a.size) {

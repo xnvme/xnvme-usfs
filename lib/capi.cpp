@@ -93,16 +93,26 @@ void xnvme_usfs_disconnect(struct xnvme_usfs_session *s) {
 	delete s;
 }
 
-int xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, uint32_t flags, struct xnvme_usfs_file **f) {
+int xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, const struct xnvme_usfs_open_opts *opts,
+                    struct xnvme_usfs_file **f) {
 	return Guard([&]() -> int {
 		Given(f, "xnvme_usfs_open", "f");
 		*f = nullptr;
 		Given(name, "xnvme_usfs_open", "name");
-		uint32_t open_flags = 0;
-		open_flags |= (flags & XNVME_USFS_O_CREATE) ? uint32_t(OPEN_CREATE) : 0u;
-		open_flags |= (flags & XNVME_USFS_O_TRUNC) ? uint32_t(OPEN_TRUNCATE) : 0u;
-		open_flags |= (flags & XNVME_USFS_O_EXCL) ? uint32_t(OPEN_EXCLUSIVE) : 0u;
-		*f = new xnvme_usfs_file {s->session->Open(name, open_flags)};
+		const struct xnvme_usfs_open_opts zeros = {};
+		if (!opts) {
+			opts = &zeros;
+		}
+		for (auto b : opts->rsvd) {
+			if (b) {
+				Fail(EINVAL, "xnvme_usfs_open: 'opts' has a reserved byte that is not 0");
+			}
+		}
+		OpenOptions options;
+		options.create = opts->create;
+		options.truncate = opts->truncate;
+		options.exclusive = opts->exclusive;
+		*f = new xnvme_usfs_file {s->session->Open(name, options)};
 		return 0;
 	});
 }

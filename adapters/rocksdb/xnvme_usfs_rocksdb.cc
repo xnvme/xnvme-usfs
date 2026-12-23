@@ -22,6 +22,14 @@ namespace xnvme_usfs_rocksdb {
 
 using namespace ROCKSDB_NAMESPACE;
 
+//! The options of an open that creates the file where there is none, and with 'truncate' truncates it.
+static ::xnvme_usfs_open_opts Creating(bool truncate) {
+	::xnvme_usfs_open_opts opts = {};
+	opts.create = 1;
+	opts.truncate = truncate;
+	return opts;
+}
+
 static IOStatus ToStatus(const std::system_error &err) {
 	switch (err.code().value()) {
 	case ENOENT:
@@ -310,14 +318,14 @@ public:
 	IOStatus NewSequentialFile(const std::string &fname, const FileOptions &, std::unique_ptr<FSSequentialFile> *result,
 	                           IODebugContext *) override {
 		return Guard([&]() {
-			result->reset(new SequentialFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), 0)));
+			result->reset(new SequentialFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname))));
 			return IOStatus::OK();
 		});
 	}
 	IOStatus NewRandomAccessFile(const std::string &fname, const FileOptions &options,
 	                             std::unique_ptr<FSRandomAccessFile> *result, IODebugContext *) override {
 		return Guard([&]() {
-			auto file = Session()->Open(xnvme_usfs_rocksdb::Name(fname), 0);
+			auto file = Session()->Open(xnvme_usfs_rocksdb::Name(fname));
 			if (options.use_mmap_reads) {
 				result->reset(new MappedFile(file));
 			} else {
@@ -329,15 +337,14 @@ public:
 	IOStatus NewWritableFile(const std::string &fname, const FileOptions &, std::unique_ptr<FSWritableFile> *result,
 	                         IODebugContext *) override {
 		return Guard([&]() {
-			auto flags = XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC;
-			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), flags)));
+			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Creating(true))));
 			return IOStatus::OK();
 		});
 	}
 	IOStatus ReopenWritableFile(const std::string &fname, const FileOptions &, std::unique_ptr<FSWritableFile> *result,
 	                            IODebugContext *) override {
 		return Guard([&]() {
-			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), XNVME_USFS_O_CREATE)));
+			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Creating(false))));
 			return IOStatus::OK();
 		});
 	}
@@ -373,7 +380,7 @@ public:
 	}
 	IOStatus Truncate(const std::string &fname, size_t size, const IOOptions &, IODebugContext *) override {
 		return Guard([&]() {
-			Session()->Open(xnvme_usfs_rocksdb::Name(fname), 0)->Truncate(size);
+			Session()->Open(xnvme_usfs_rocksdb::Name(fname))->Truncate(size);
 			return IOStatus::OK();
 		});
 	}
@@ -432,7 +439,7 @@ public:
 			}
 		}
 		auto status = Guard([&]() {
-			*held = new Lock(key, Session()->Open(name, XNVME_USFS_O_CREATE));
+			*held = new Lock(key, Session()->Open(name, Creating(false)));
 			return IOStatus::OK();
 		});
 		if (!status.ok()) {
