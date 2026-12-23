@@ -74,7 +74,7 @@ In(struct xnvme_usfs_session *s, const char *local, const char *name, char *buf)
 		failed(&fail, errno);
 		return report(local, &fail);
 	}
-	err = xnvme_usfs_open(s, name, XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC, &f);
+	err = xnvme_usfs_open(s, name, &(struct xnvme_usfs_open_opts){.create = 1, .truncate = 1}, &f);
 	if (err) {
 		close(fd);
 		failed_fs(&fail, -err);
@@ -122,7 +122,7 @@ Out(struct xnvme_usfs_session *s, const char *name, const char *local, char *buf
 	int err;
 	int fd;
 
-	err = xnvme_usfs_open(s, name, 0, &f);
+	err = xnvme_usfs_open(s, name, NULL, &f);
 	if (err) {
 		failed_fs(&fail, -err);
 		return report(name, &fail);

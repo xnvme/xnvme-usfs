@@ -66,7 +66,7 @@ exception's message is the C function's name and the message of
 
 ## Files
 
-`XnvmeUsfsFileSystem::OpenFile()` maps DuckDB's open flags to the flags of
+`XnvmeUsfsFileSystem::OpenFile()` maps DuckDB's open flags to the options of
 `xnvme_usfs_open()`. DuckDB has two flags that ask for `nullptr`, one when the
 file exists and one when it does not. For either flag, `OpenFile()` calls
 `xnvme_usfs_stat()` before the code below and returns `nullptr` when the flag's
@@ -74,7 +74,7 @@ condition holds:
 
 ```{literalinclude} ../../adapters/src/xnvme_usfs_filesystem.cpp
 :language: c++
-:start-at: uint32_t open_flags = 0;
+:start-at: ::xnvme_usfs_open_opts opts = {};
 :end-at: return make_uniq<XnvmeUsfsFileHandle>
 :dedent:
 :tab-width: 4

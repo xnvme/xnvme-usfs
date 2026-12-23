@@ -516,23 +516,23 @@ void Session::Sample(const std::string &path) {
 	}
 }
 
-std::shared_ptr<File> Session::Open(const std::string &name, uint32_t flags) {
-	XNVME_USFS_TRACE("open", name, flags);
+std::shared_ptr<File> Session::Open(const std::string &name, const OpenOptions &opts) {
+	XNVME_USFS_TRACE("open", name, Encode(opts));
 	std::lock_guard<std::mutex> guard(files_lock);
 	auto it = files.find(name);
 	if (it != files.end()) {
 		auto file = it->second.lock();
 		if (file) {
-			if ((flags & OPEN_CREATE) && (flags & OPEN_EXCLUSIVE)) {
+			if (opts.create && opts.exclusive) {
 				Fail(EEXIST, "xnvme usfs: '%s' exists", name.c_str());
 			}
-			if (flags & OPEN_TRUNCATE) {
+			if (opts.truncate) {
 				file->Truncate(0);
 			}
 			return file;
 		}
 	}
-	auto file = std::make_shared<File>(shared_from_this(), name, client.Open(name, flags));
+	auto file = std::make_shared<File>(shared_from_this(), name, client.Open(name, opts));
 	files[name] = file;
 	return file;
 }

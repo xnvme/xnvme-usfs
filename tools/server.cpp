@@ -346,7 +346,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 	}
 	case Op::OPEN: {
 		auto name = r.Str();
-		auto flags = r.U32();
+		auto opts = DecodeOpen(r.U32());
 		ValidateName(name);
 		if (IsDirectory(name)) {
 			Fail(EISDIR, "xnvme usfs: '%s' is a directory", name.c_str());
@@ -354,7 +354,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		auto it = files.find(name);
 		std::shared_ptr<ServedFile> file;
 		if (it == files.end()) {
-			if (!(flags & OPEN_CREATE)) {
+			if (!opts.create) {
 				Fail(ENOENT, "xnvme usfs: no file '%s'", name.c_str());
 			}
 			file = std::make_shared<ServedFile>();
@@ -363,15 +363,15 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 			names_version++;
 		} else {
 			file = it->second;
-			if ((flags & OPEN_CREATE) && (flags & OPEN_EXCLUSIVE)) {
+			if (opts.create && opts.exclusive) {
 				Fail(EEXIST, "xnvme usfs: '%s' exists", name.c_str());
 			}
 			CheckOwner(*file, fd);
 		}
-		if (flags & OPEN_TRUNCATE) {
+		if (opts.truncate) {
 			TruncateFile(*file, 0);
 		}
-		if (it == files.end() || (flags & OPEN_TRUNCATE)) {
+		if (it == files.end() || opts.truncate) {
 			Changed();
 		}
 		file->owner = fd;
@@ -381,7 +381,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		w.U64(handle);
 		w.U64(file->size);
 		w.U64s(file->extents);
-		note = Format("open '%s' flags %u -> handle %llu size %llu extents %zu", name.c_str(), flags,
+		note = Format("open '%s' flags %u -> handle %llu size %llu extents %zu", name.c_str(), Encode(opts),
 		              (unsigned long long)handle, (unsigned long long)file->size, file->extents.size());
 		return;
 	}

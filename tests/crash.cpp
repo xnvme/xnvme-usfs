@@ -88,13 +88,13 @@ struct Store {
 	//! Reads what the pool holds, and fails unless that is every record from 1 to the last.
 	void Load() {
 		if (session->client.StatName(COUNT).kind) {
-			auto count = session->Open(COUNT, 0);
+			auto count = session->Open(COUNT);
 			if (count->Size() != 8) {
 				Fail(EIO, "'%s' holds %llu bytes, not a count", COUNT, (unsigned long long)count->Size());
 			}
 			checkpointed = GetNumber(ReadAll(*count, 8).data());
 		}
-		data = session->Open(DATA, OPEN_CREATE);
+		data = session->Open(DATA, OpenOptions{true, false, false});
 		if (data->Size() < checkpointed * RECORD) {
 			Fail(EIO, "'%s' holds %llu bytes, fewer than the %llu records counted", DATA,
 			     (unsigned long long)data->Size(), (unsigned long long)checkpointed);
@@ -107,7 +107,7 @@ struct Store {
 		}
 
 		// A checkpoint killed after its rename leaves the records it wrote in the log
-		log = session->Open(LOG, OPEN_CREATE);
+		log = session->Open(LOG, OpenOptions{true, false, false});
 		auto nbytes = log->Size();
 		if (nbytes % RECORD) {
 			Fail(EIO, "'%s' holds %llu bytes, a record cut short", LOG, (unsigned long long)nbytes);
@@ -151,7 +151,7 @@ struct Store {
 			uint8_t count[8];
 			PutNumber(count, last);
 			{
-				auto next = session->Open(COUNT_NEW, OPEN_CREATE | OPEN_TRUNCATE);
+				auto next = session->Open(COUNT_NEW, OpenOptions{true, true, false});
 				next->Write(count, sizeof(count), 0);
 				next->Sync();
 			}

@@ -98,19 +98,13 @@ unique_ptr<FileHandle> XnvmeUsfsFileSystem::OpenFile(const string &path, FileOpe
 			Raise(err);
 		}
 	}
-	uint32_t open_flags = 0;
-	if (flags.CreateFileIfNotExists() || flags.OverwriteExistingFile()) {
-		open_flags |= XNVME_USFS_O_CREATE;
-	}
-	if (flags.OverwriteExistingFile()) {
-		open_flags |= XNVME_USFS_O_TRUNC;
-	}
-	if (flags.ExclusiveCreate()) {
-		open_flags |= XNVME_USFS_O_CREATE | XNVME_USFS_O_EXCL;
-	}
+	::xnvme_usfs_open_opts opts = {};
+	opts.create = flags.CreateFileIfNotExists() || flags.OverwriteExistingFile() || flags.ExclusiveCreate();
+	opts.truncate = flags.OverwriteExistingFile();
+	opts.exclusive = flags.ExclusiveCreate();
 	std::shared_ptr<::xnvme::fs::File> file;
 	try {
-		file = session->Open(p.name, open_flags);
+		file = session->Open(p.name, opts);
 	} catch (std::system_error &err) {
 		Raise(err);
 	}

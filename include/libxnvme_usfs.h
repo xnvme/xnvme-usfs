@@ -32,10 +32,6 @@ struct xnvme_usfs_file;
 /** An asynchronous read or write, from xnvme_usfs_req_new() */
 struct xnvme_usfs_req;
 
-#define XNVME_USFS_O_CREATE 1 ///< xnvme_usfs_open() creates the file where there is none
-#define XNVME_USFS_O_TRUNC  2 ///< xnvme_usfs_open() truncates the file to size 0
-#define XNVME_USFS_O_EXCL   4 ///< xnvme_usfs_open() fails where the file exists
-
 #define XNVME_USFS_KIND_FILE      1 ///< The name is a file
 #define XNVME_USFS_KIND_DIRECTORY 2 ///< The name is a directory
 
@@ -52,6 +48,17 @@ struct xnvme_usfs_req;
 struct xnvme_usfs_stat {
 	uint64_t size;
 	uint8_t kind;
+};
+
+/**
+ * How xnvme_usfs_open() opens a file: a field that is 0 leaves its effect out, so a struct of zeros
+ * opens a file that exists
+ */
+struct xnvme_usfs_open_opts {
+	uint8_t create;    ///< Create the file where there is none
+	uint8_t truncate;  ///< Truncate the file to size 0
+	uint8_t exclusive; ///< With 'create', fail where the file exists
+	uint8_t rsvd[5];   ///< 0
 };
 
 /** The pool as its server holds it */
@@ -125,12 +132,11 @@ void
 xnvme_usfs_disconnect(struct xnvme_usfs_session *s);
 
 /**
- * Opens 'name' with the XNVME_USFS_O_* in 'flags'; sets '*f' to the file, or to NULL where the call
- * fails
+ * Opens 'name' as 'opts' says; sets '*f' to the file, or to NULL where the call fails
  *
  * @param s The session
  * @param name The name of the file in the pool
- * @param flags Bits of XNVME_USFS_O_*
+ * @param opts How to open the file, or NULL for a struct of zeros; -EINVAL where 'rsvd' is not zeros
  * @param[out] f Set to the file
  *
  * @return 0 on success, a negative errno on failure
@@ -138,7 +144,7 @@ xnvme_usfs_disconnect(struct xnvme_usfs_session *s);
  * @errno
  */
 int
-xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, uint32_t flags,
+xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, const struct xnvme_usfs_open_opts *opts,
 	      struct xnvme_usfs_file **f);
 /**
  * Writes the appends the file holds in memory and frees 'f' either way; returns 0, or -errno if

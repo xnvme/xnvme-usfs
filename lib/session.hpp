@@ -142,7 +142,7 @@ public:
 	~Session();
 
 	//! Opens 'name', sharing the File already open in this process if there is one.
-	std::shared_ptr<File> Open(const std::string &name, uint32_t flags);
+	std::shared_ptr<File> Open(const std::string &name, const OpenOptions &opts = {});
 	//! The File open in this session under 'name', or null. Its size is the size in this process; the server has a
 	//! size only as of the last commit, truncate or close.
 	std::shared_ptr<File> Find(const std::string &name);

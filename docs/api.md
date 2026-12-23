@@ -46,8 +46,8 @@ waits for it, because the request's commands are on that thread's queues.
 ## An example
 
 `xnvme usfs cp` is a client written against this header. The function `In()`
-copies a local file into the pool. `In()` opens the file with
-`XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC`, writes it, syncs it and closes it, and
+copies a local file into the pool. `In()` opens the file with `create` and
+`truncate` set in `struct xnvme_usfs_open_opts`, writes it, syncs it and closes it, and
 reports the first failure with the message that `xnvme_usfs_errmsg()` returned:
 
 ```{literalinclude} ../tools/cp.c
@@ -82,15 +82,24 @@ a process to the server of one pool, and `xnvme_usfs_connect()` creates it.
 write, and `xnvme_usfs_req_new()` creates it.
 
 ```c
-#define XNVME_USFS_O_CREATE 1
-#define XNVME_USFS_O_TRUNC  2
-#define XNVME_USFS_O_EXCL   4
+struct xnvme_usfs_open_opts {
+	uint8_t create;
+	uint8_t truncate;
+	uint8_t exclusive;
+	uint8_t rsvd[5];
+};
 ```
 
-These are the flags of `xnvme_usfs_open()`. `XNVME_USFS_O_CREATE` creates the
-file when it does not exist. `XNVME_USFS_O_TRUNC` truncates the file to size 0.
-`XNVME_USFS_O_EXCL` together with `XNVME_USFS_O_CREATE` fails the open when the
-file exists.
+`xnvme_usfs_open()` opens a file as this struct says, and a field that is 0
+leaves its effect out. `create` creates the file when it does not exist.
+`truncate` truncates the file to size 0. `exclusive` together with `create`
+fails the open when the file exists. `rsvd` must be zeros. A struct of zeros,
+or `NULL` in its place, opens a file that exists. In C, a compound literal
+gives the options in the call:
+
+```c
+xnvme_usfs_open(s, "db/log", &(struct xnvme_usfs_open_opts){.create = 1, .truncate = 1}, &f);
+```
 
 ```c
 #define XNVME_USFS_KIND_FILE      1
@@ -274,7 +283,7 @@ Fills `st` for `name`. When `name` does not exist, the call also returns 0,
 and sets `st->kind` to 0. When the session `s` has the file open, `st->size`
 is the size of the file in the session. Otherwise `st->size` is the size that
 the server recorded last, which is the size at the file's creation, at an
-open with `XNVME_USFS_O_TRUNC`, or at the file's last commit, truncate or
+open with `truncate`, or at the file's last commit, truncate or
 close.
 
 ### xnvme_usfs_list()
@@ -368,22 +377,22 @@ also when the file was not in the table before.
 ### xnvme_usfs_open()
 
 ```c
-int xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, uint32_t flags,
+int xnvme_usfs_open(struct xnvme_usfs_session *s, const char *name, const struct xnvme_usfs_open_opts *opts,
                   struct xnvme_usfs_file **f);
 ```
 
-Opens the file `name` with the `XNVME_USFS_O_*` bits in `flags`, and sets `*f`
+Opens the file `name` as `opts` says, and sets `*f`
 to the file, or to `NULL` when the call fails. The call fails with `-ENOENT`
-when the file does not exist and `XNVME_USFS_O_CREATE` is not set, with
-`-EEXIST` when the file exists and both `XNVME_USFS_O_CREATE` and
-`XNVME_USFS_O_EXCL` are set, with `-EISDIR` when `name` is a directory, and
+when the file does not exist and `create` is 0, with `-EEXIST` when the file
+exists and both `create` and `exclusive` are set, with `-EINVAL` when a byte of
+`rsvd` is not 0, with `-EISDIR` when `name` is a directory, and
 with `-EBUSY` when another session has the file open.
 
 All opens of one name in a session share one file object, with one size, one
 extent map and one handle at the server. When the session already has the
 name open, `xnvme_usfs_open()` sends no request to the server. The call then
-fails with `-EEXIST` for `XNVME_USFS_O_CREATE | XNVME_USFS_O_EXCL`, and truncates
-the shared file for `XNVME_USFS_O_TRUNC`.
+fails with `-EEXIST` for `create` and `exclusive`, and truncates the shared file
+for `truncate`.
 
 ### xnvme_usfs_close()
 

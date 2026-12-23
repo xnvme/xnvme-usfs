@@ -31,8 +31,8 @@ Within a process, `libxnvme-usfs` keeps one open file for each name, and every
 `xnvme_usfs_open()` of that name returns a handle to that open file. The server
 sees one handle, and the handles in the process share one size and one map. An
 `xnvme_usfs_open()` of a name that the process has open fails with `EEXIST` when
-given `XNVME_USFS_O_CREATE` and `XNVME_USFS_O_EXCL`, and truncates the shared file
-when given `XNVME_USFS_O_TRUNC`.
+its options set `create` and `exclusive`, and truncates the shared file when
+they set `truncate`.
 
 ## Leasing extents
 

@@ -143,10 +143,34 @@ std::vector<uint8_t> Client::Call(const std::vector<uint8_t> &request) {
 	return std::vector<uint8_t>(body.begin() + 4, body.end());
 }
 
-Opened Client::Open(const std::string &name, uint32_t flags) {
+namespace {
+enum OpenBits : uint32_t {
+	OPEN_CREATE = 1,
+	OPEN_TRUNCATE = 2,
+	OPEN_EXCLUSIVE = 4,
+};
+} // namespace
+
+uint32_t Encode(const OpenOptions &opts) {
+	return (opts.create ? uint32_t(OPEN_CREATE) : 0u) | (opts.truncate ? uint32_t(OPEN_TRUNCATE) : 0u) |
+	       (opts.exclusive ? uint32_t(OPEN_EXCLUSIVE) : 0u);
+}
+
+OpenOptions DecodeOpen(uint32_t bits) {
+	if (bits & ~uint32_t(OPEN_CREATE | OPEN_TRUNCATE | OPEN_EXCLUSIVE)) {
+		Fail(EINVAL, "xnvme usfs: an open with the unknown option bits 0x%x", bits);
+	}
+	OpenOptions opts;
+	opts.create = bits & OPEN_CREATE;
+	opts.truncate = bits & OPEN_TRUNCATE;
+	opts.exclusive = bits & OPEN_EXCLUSIVE;
+	return opts;
+}
+
+Opened Client::Open(const std::string &name, const OpenOptions &opts) {
 	auto w = Request(Op::OPEN);
 	w.Str(name);
-	w.U32(flags);
+	w.U32(Encode(opts));
 	auto body = Call(w.buf);
 	Reader r(body.data(), body.size());
 	Opened o;

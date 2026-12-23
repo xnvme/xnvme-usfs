@@ -43,11 +43,16 @@ enum class Op : uint8_t {
 	RELEASE,
 };
 
-enum OpenFlags : uint32_t {
-	OPEN_CREATE = 1,
-	OPEN_TRUNCATE = 2,
-	OPEN_EXCLUSIVE = 4,
+//! How an OPEN request opens a file. The request carries the options as bits, from Encode().
+struct OpenOptions {
+	bool create = false;    //!< Create the file where there is none
+	bool truncate = false;  //!< Truncate the file to size 0
+	bool exclusive = false; //!< With 'create', fail where the file exists
 };
+
+uint32_t Encode(const OpenOptions &opts);
+//! Fails with EINVAL where 'bits' has a bit that Encode() does not set.
+OpenOptions DecodeOpen(uint32_t bits);
 
 //! What a client needs to address the pool's data itself.
 struct Hello {
@@ -142,7 +147,7 @@ public:
 		return hello;
 	}
 
-	Opened Open(const std::string &name, uint32_t flags);
+	Opened Open(const std::string &name, const OpenOptions &opts);
 	void Close(uint64_t handle, uint64_t size);
 	std::vector<ExtentAddr> Lease(uint64_t handle, uint32_t count);
 	void Commit(uint64_t handle, uint64_t size);

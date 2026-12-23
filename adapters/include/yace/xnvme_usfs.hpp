@@ -255,6 +255,11 @@ inline void
 yaml(std::string &out, const struct ::xnvme_usfs_stat &obj, int indent);
 
 inline void
+json(std::string &out, const struct ::xnvme_usfs_open_opts &obj);
+inline void
+yaml(std::string &out, const struct ::xnvme_usfs_open_opts &obj, int indent);
+
+inline void
 json(std::string &out, const struct ::xnvme_usfs_info &obj);
 inline void
 yaml(std::string &out, const struct ::xnvme_usfs_info &obj, int indent);
@@ -290,6 +295,52 @@ yaml(std::string &out, const struct ::xnvme_usfs_stat &obj, int indent)
 	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "kind: ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.kind));
+	out += '\n';
+}
+
+inline void
+json(std::string &out, const struct ::xnvme_usfs_open_opts &obj)
+{
+	out += '{';
+	out += "\"create\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.create));
+	out += ", \"truncate\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.truncate));
+	out += ", \"exclusive\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.exclusive));
+	out += ", \"rsvd\": ";
+	out += '[';
+	for (std::size_t i0 = 0; i0 < 5; ++i0) {
+		out += i0 ? ", " : "";
+		detail::put_uint(out, static_cast<std::uintmax_t>(obj.rsvd[i0]));
+	}
+	out += ']';
+	out += '}';
+}
+
+inline void
+yaml(std::string &out, const struct ::xnvme_usfs_open_opts &obj, int indent)
+{
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "create: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.create));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "truncate: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.truncate));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "exclusive: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.exclusive));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "rsvd: ";
+	out += '[';
+	for (std::size_t i0 = 0; i0 < 5; ++i0) {
+		out += i0 ? ", " : "";
+		detail::put_uint(out, static_cast<std::uintmax_t>(obj.rsvd[i0]));
+	}
+	out += ']';
 	out += '\n';
 }
 
@@ -437,6 +488,24 @@ json(const struct ::xnvme_usfs_stat &obj)
 	return out += '\n';
 }
 
+/// The YAML of a struct xnvme_usfs_open_opts, as xnvme_usfs_open_opts_pr() prints it
+inline std::string
+yaml(const struct ::xnvme_usfs_open_opts &obj)
+{
+	std::string out = "xnvme_usfs_open_opts:\n";
+	detail::yaml(out, obj, 2);
+	return out;
+}
+
+/// The JSON of a struct xnvme_usfs_open_opts, on one line, as xnvme_usfs_open_opts_pr() prints it
+inline std::string
+json(const struct ::xnvme_usfs_open_opts &obj)
+{
+	std::string out;
+	detail::json(out, obj);
+	return out += '\n';
+}
+
 /// The YAML of a struct xnvme_usfs_info, as xnvme_usfs_info_pr() prints it
 inline std::string
 yaml(const struct ::xnvme_usfs_info &obj)
@@ -492,6 +561,7 @@ json(const struct ::xnvme_usfs_member &obj)
 }
 
 using stat = struct ::xnvme_usfs_stat;
+using open_opts = struct ::xnvme_usfs_open_opts;
 using info = struct ::xnvme_usfs_info;
 using entry = struct ::xnvme_usfs_entry;
 using member = struct ::xnvme_usfs_member;
@@ -515,16 +585,16 @@ class session {
 	}
 
 	/**
-	 * Opens 'name' with the XNVME_USFS_O_* in 'flags'; sets '*f' to the file, or to NULL where
-	 * the call fails
+	 * Opens 'name' as 'opts' says; sets '*f' to the file, or to NULL where the call fails
 	 *
 	 * @param name The name of the file in the pool
-	 * @param flags Bits of XNVME_USFS_O_*
+	 * @param opts How to open the file, or NULL for a struct of zeros; -EINVAL where 'rsvd' is
+	 * not zeros
 	 * @throws std::system_error xnvme_usfs_open() returns: 0 on success, a negative errno on
 	 * failure
 	 */
 	file
-	open(const std::string &name, uint32_t flags);
+	open(const std::string &name, const struct ::xnvme_usfs_open_opts &opts);
 
 	/**
 	 * Fills 'st' for 'name'; 0 also where there is no such name, with st->kind 0
@@ -886,10 +956,10 @@ class req {
 };
 
 inline file
-session::open(const std::string &name, uint32_t flags)
+session::open(const std::string &name, const struct ::xnvme_usfs_open_opts &opts)
 {
 	struct ::xnvme_usfs_file *f_out = nullptr;
-	auto ret = ::xnvme_usfs_open(ptr_.get(), name.c_str(), flags, &f_out);
+	auto ret = ::xnvme_usfs_open(ptr_.get(), name.c_str(), &opts, &f_out);
 	if (ret < 0) {
 		throw detail::failure(static_cast<int>(-ret), "xnvme_usfs_open");
 	}
@@ -1198,6 +1268,12 @@ errmsg()
 
 inline std::ostream &
 operator<<(std::ostream &os, const struct ::xnvme_usfs_stat &obj)
+{
+	return os << xnvme_usfs::yaml(obj);
+}
+
+inline std::ostream &
+operator<<(std::ostream &os, const struct ::xnvme_usfs_open_opts &obj)
 {
 	return os << xnvme_usfs::yaml(obj);
 }

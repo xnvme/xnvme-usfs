@@ -42,6 +42,17 @@ test(
 )
 
 test(
+  'usfs, open',
+  executable(
+    'xnvme-test-usfs-open',
+    'open.cpp',
+    include_directories: [fs_inc, fs_core_inc],
+    link_with: fs_core,
+    dependencies: [xnvme_dep, thread_dep],
+  ),
+)
+
+test(
   'usfs, pace',
   executable(
     'xnvme-test-usfs-pace',

@@ -56,7 +56,10 @@ int main(int argc, char **argv) {
 	try {
 		auto session =
 		    std::make_shared<::xnvme::fs::Session>(argv[1], dir, "", homi ? uint32_t(strtoul(homi, nullptr, 10)) : 0);
-		auto file = session->Open("behind/data", XNVME_USFS_O_CREATE | XNVME_USFS_O_TRUNC);
+		::xnvme_usfs_open_opts opts = {};
+		opts.create = 1;
+		opts.truncate = 1;
+		auto file = session->Open("behind/data", opts);
 
 		Fill(file, 'a');
 		std::thread([&]() {
