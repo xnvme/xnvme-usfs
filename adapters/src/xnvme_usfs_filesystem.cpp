@@ -102,6 +102,8 @@ unique_ptr<FileHandle> XnvmeUsfsFileSystem::OpenFile(const string &path, FileOpe
 	opts.create = flags.CreateFileIfNotExists() || flags.OverwriteExistingFile() || flags.ExclusiveCreate();
 	opts.truncate = flags.OverwriteExistingFile();
 	opts.exclusive = flags.ExclusiveCreate();
+	// Direct I/O, which on a local file system bypasses the page cache, bypasses the pool's cache
+	opts.uncached = flags.DirectIO();
 	std::shared_ptr<::xnvme::fs::File> file;
 	try {
 		file = session->Open(p.name, opts);

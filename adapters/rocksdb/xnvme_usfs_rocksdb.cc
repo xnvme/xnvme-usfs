@@ -315,17 +315,24 @@ public:
 		return kClassName();
 	}
 
-	IOStatus NewSequentialFile(const std::string &fname, const FileOptions &, std::unique_ptr<FSSequentialFile> *result,
-	                           IODebugContext *) override {
+	//! use_direct_reads, which on a POSIX file system bypasses the page cache, bypasses the pool's cache
+	static ::xnvme_usfs_open_opts Reading(const FileOptions &options) {
+		::xnvme_usfs_open_opts opts = {};
+		opts.uncached = options.use_direct_reads;
+		return opts;
+	}
+
+	IOStatus NewSequentialFile(const std::string &fname, const FileOptions &options,
+	                           std::unique_ptr<FSSequentialFile> *result, IODebugContext *) override {
 		return Guard([&]() {
-			result->reset(new SequentialFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname))));
+			result->reset(new SequentialFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Reading(options))));
 			return IOStatus::OK();
 		});
 	}
 	IOStatus NewRandomAccessFile(const std::string &fname, const FileOptions &options,
 	                             std::unique_ptr<FSRandomAccessFile> *result, IODebugContext *) override {
 		return Guard([&]() {
-			auto file = Session()->Open(xnvme_usfs_rocksdb::Name(fname));
+			auto file = Session()->Open(xnvme_usfs_rocksdb::Name(fname), Reading(options));
 			if (options.use_mmap_reads) {
 				result->reset(new MappedFile(file));
 			} else {
