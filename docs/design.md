@@ -300,8 +300,9 @@ and a failure to write them is reported by the handle's close.
 ## I/O
 
 Each thread that does I/O gets an xNVMe queue of its own on each drive of
-each member, created at the thread's first use of the drive. Submissions
-therefore take no lock.
+each member, created at the thread's first use of the drive, for as long as the
+drive has queues left. Threads with queues of their own do not wait for each
+other to submit.
 
 DuckDB's calls stay synchronous. A read or a write of a database file or the
 write-ahead log waits on the calling thread, with every command of the
@@ -310,23 +311,36 @@ behind: the adapter copies the bytes, submits the write asynchronously on the
 calling thread and reaps it later. A read of a spill file copies the bytes of
 the writes still in flight over the bytes that the drives returned.
 
-### The number of queues limits the number of threads
+### Threads share queues when a drive has none left
 
 In the kernel, blk-mq maps per-CPU software queues onto the hardware queues
 that the controller grants, however many those are, so an application does
 not depend on that number. xnvme usfs gives each thread a queue of its own on
-each drive. The number of I/O queues that a controller grants therefore
-limits the total number of threads of all clients of the drive, the thread of
-`xnvme usfs serve` included. Controllers differ in how many I/O queues they
-grant. HOMI also limits the number of queue pairs of one client over all its
-controllers.
+each drive while the controller grants them. Controllers differ in how many
+I/O queues they grant: a Samsung 9100 PRO grants 15, and RocksDB opens the files
+of a database with 16 threads by default. HOMI's server keeps one queue of each
+controller for itself, which leaves 14 of the 15 for clients. HOMI also limits the number of queue
+pairs of one client over all its controllers.
 
-A thread that cannot create a queue fails with an error that names the
-drive, gives the number of queues the process already has there, and says to
-limit the number of threads. Two changes would remove the limit at a cost per
-command: threads sharing a queue behind a lock, which is a software queue in
-user space, or HOMI multiplexing clients onto fewer hardware queues. Neither
-is implemented.
+A thread that cannot create a queue shares the queue of another thread of the
+same client, the one that the fewest threads use. Each queue has a lock, which
+a thread holds while it submits or polls. Whichever thread finds a command
+completed copies a read's bytes to their destination and frees the command's
+slot, so a thread that does not poll holds up no other thread on its queue. The
+thread that submitted the request finishes it, so the code above the queues does
+not change with sharing. A thread takes the lock of a queue that it does not
+share too, since another thread may join the queue at any time. On a 9100 PRO, one thread
+that keeps 32 reads of 4 KiB in flight reads 2% fewer blocks per second than
+without the lock and the hand-over between threads. A spin lock halves that cost
+but nearly doubles the CPU time per read where 64 threads, each with 32 reads in
+flight, share the 14 queues, so the lock is a mutex.
+
+The queues still limit the number of clients: a client that finds no queue left
+for its first thread fails with an error that names the drive. A client with
+many threads can take every queue of a drive, so on a drive with few queues,
+limit the threads of a client that starts before others. HOMI multiplexing
+clients onto fewer hardware queues would remove this limit and is not
+implemented.
 
 ### Backends
 
@@ -663,7 +677,7 @@ controllers, bound to vfio-pci and owned by HOMI, and the extension, the
 layout and the I/O path all run on them.
 
 The cijoe workflow `xnvme-usfs-guest`, which CI runs after the build, boots a
-QEMU guest with an IOMMU and two emulated NVMe controllers bound to vfio-pci,
+QEMU guest with an IOMMU and emulated NVMe controllers bound to vfio-pci,
 and starts `xnvme homi serve` on them. It then runs each suite as a step, on
 a pool of both controllers:
 

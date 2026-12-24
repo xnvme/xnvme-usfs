@@ -5,8 +5,9 @@
 //
 // A member's byte-addressed reads and writes against an in-memory copy: unaligned ranges, ranges larger than one
 // command, concurrent writes of neighbouring records that share blocks, writes of a thread that exits before they
-// complete, and a read past the namespace's end failing with the device's status, or through a block device having
-// moved no bytes. The controller's first 64 MiB are overwritten. Under a kernel backend (XNVME_USFS_BACKEND) the member
+// complete, asynchronous requests of more threads than a small controller has queues, one of which does not poll while
+// the others work, and a read past the namespace's end failing with the device's status, or through a block device
+// having moved no bytes. The controller's first 64 MiB are overwritten. Under a kernel backend (XNVME_USFS_BACKEND) the member
 // is a namespace's device and HOMI_ID is ignored.
 //
 //   xnvme-test-usfs-member 0000:01:00.0 HOMI_ID
@@ -14,6 +15,7 @@
 #include "error.hpp"
 #include "layout.hpp"
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +38,87 @@ static int Check(const std::vector<uint8_t> &want, Member &m, const char *what) 
 		}
 	}
 	return 0;
+}
+
+//! Waits for 'c', whose commands the calling thread submitted.
+static bool Landed(Member &m, Completion &c) {
+	while (c.outstanding) {
+		m.Reap();
+	}
+	return !c.status;
+}
+
+//! Threads write and read back ranges of their own with asynchronous requests, all at the same time, while one more
+//! thread has reads in flight and does not poll. On a controller with fewer queues than that the threads share queues.
+static int Threads(Member &m, std::vector<uint8_t> &want) {
+	constexpr size_t THREADS = 8;
+	constexpr int ROUNDS = 50;
+	// Larger than a queue takes at once, so that threads on one queue wait for slots, and not whole blocks
+	const uint64_t range = 5 * m.CommandBytes() + 300;
+	const uint64_t held_nbytes = 8 * m.CommandBytes();
+	std::vector<uint8_t> held(held_nbytes);
+	std::atomic<bool> stop {false};
+	std::atomic<int> ready {0};
+	std::atomic<int> bad {0};
+	std::thread idle([&]() {
+		try {
+			Completion c;
+			m.BeginRead(held.data(), held.size(), 0, &c);
+			m.Reap();
+			auto left = c.outstanding;
+			ready++;
+			while (!stop) {
+				std::this_thread::yield();
+			}
+			// Only the thread that submitted a request finishes it, whichever thread found its commands completed
+			if (c.outstanding != left || !Landed(m, c) || memcmp(held.data(), want.data(), held.size())) {
+				bad++;
+			}
+		} catch (Error &err) {
+			fprintf(stderr, "xnvme-test-usfs-member: the idle thread: %s\n", err.what());
+			ready++;
+			bad++;
+		}
+	});
+	while (!ready) {
+		std::this_thread::yield();
+	}
+	std::vector<std::thread> threads;
+	for (size_t t = 0; t < THREADS; t++) {
+		threads.emplace_back([&, t]() {
+			uint64_t at = held_nbytes + t * range;
+			std::vector<uint8_t> data(range), got(range);
+			try {
+				for (int round = 0; round < ROUNDS; round++) {
+					for (uint64_t i = 0; i < range; i++) {
+						data[i] = uint8_t(i * 31 + t * 7 + uint64_t(round));
+					}
+					Completion w, r;
+					m.BeginWrite(data.data(), range, at, &w);
+					bool ok = Landed(m, w);
+					m.BeginRead(got.data(), range, at, &r);
+					ok = Landed(m, r) && ok;
+					if (!ok || got != data) {
+						bad++;
+					}
+				}
+				memcpy(want.data() + at, data.data(), range);
+			} catch (Error &err) {
+				fprintf(stderr, "xnvme-test-usfs-member: thread %zu: %s\n", t, err.what());
+				bad++;
+			}
+		});
+	}
+	for (auto &th : threads) {
+		th.join();
+	}
+	stop = true;
+	idle.join();
+	if (bad) {
+		fprintf(stderr, "xnvme-test-usfs-member: %d requests of concurrent threads failed\n", bad.load());
+		return 1;
+	}
+	return Check(want, m, "after requests of concurrent threads");
 }
 
 int main(int argc, char **argv) {
@@ -122,6 +205,10 @@ int main(int argc, char **argv) {
 		}
 		memcpy(want.data(), tail.data(), tail.size());
 		if (Check(want, m, "after a thread exited with writes in flight")) {
+			return 1;
+		}
+
+		if (Threads(m, want)) {
 			return 1;
 		}
 

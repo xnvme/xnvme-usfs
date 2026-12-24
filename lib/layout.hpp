@@ -90,7 +90,8 @@ struct Table {
 };
 
 //! Counts the commands of one request still in flight, which may be spread over several members, and keeps the first
-//! error among them. 'done' is called, on the thread that polls, when the count drops to zero.
+//! error among them. 'done' is called when the count drops to zero, on the thread that submitted the request, which is
+//! the only one to use the Completion.
 struct Completion {
 	uint32_t outstanding = 0;
 	int status = 0;
@@ -115,9 +116,9 @@ void PacedWait(int cls, bool (*done)(void *arg), void *arg);
 class Drive;
 
 //! A pool member: one namespace or partition, or the drives of an md RAID 0 set, driven with NVM commands through
-//! xNVMe; any byte range may be asked for. Each thread has a queue of its own on each drive, made on first use, so
-//! threads share no queue, and a request larger than one command has its commands in flight together, up to the
-//! queue's depth.
+//! xNVMe; any byte range may be asked for. Each thread has a queue of its own on each drive, made on first use, while
+//! the drive has queues left; a thread that finds none left shares the queue of another thread of the process. A
+//! request larger than one command has its commands in flight together, up to the queue's depth.
 class Member {
 public:
 	//! 'path' is a controller held by HOMI, "0000:84:00.0", or under a kernel backend a namespace's block device,

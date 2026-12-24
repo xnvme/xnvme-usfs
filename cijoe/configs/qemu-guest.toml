@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Simon A. F. Lund <os@safl.dk>
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# A QEMU guest with two emulated NVMe controllers, for running xnvme usfs through uPCIe and HOMI on a machine without
+# A QEMU guest with three emulated NVMe controllers, for running xnvme usfs through uPCIe and HOMI on a machine without
 # a drive to spare, and in CI. The guest has an IOMMU, so its controllers can be bound to vfio-pci inside it.
 #
 # The images are written under XNVME_USFS_GUEST_ROOT, which must be local storage (/mnt on a GitHub runner), not a
@@ -41,8 +41,10 @@ system_label = "x86_64"
 oras.url = "oras://ghcr.io/refenv/systems-devenv/guest-ubuntu-2610:v0.19.0"
 disk.path = "{{ local.env.XNVME_USFS_GUEST_ROOT }}/system_imaging/ubuntu-2610-devenv-v0.19.0-x86_64.qcow2"
 
-# The rig that rig_guest_start of systems-devenv reads: two NVM controllers, each with one namespace of 4 KiB blocks.
-# Each controller is on a PCIe root port of its own, so the guest enumerates them as 0000:01:00.0 and 0000:02:00.0.
+# The rig that rig_guest_start of systems-devenv reads: three NVM controllers, each with one namespace of 4 KiB blocks.
+# Each controller is on a PCIe root port of its own, so the guest enumerates them as 0000:01:00.0 to 0000:03:00.0.
+# The third grants three I/O queues, of which HOMI's server keeps one. The two others are fewer than the threads of the
+# suite few-queues, which is the only one to use that controller.
 # The backing images are sparse raw files next to the guest image. cache=none makes QEMU open them with O_DIRECT, so
 # a flush in the guest reaches the host's disk. The size defaults to 8G, since DuckDB's storage tests fill most of
 # two drives of 8G.
@@ -62,6 +64,14 @@ drives = ["id=nvme1n1,file={{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme
 children = ["nvme-ns,drive=nvme1n1,nsid=1,logical_block_size=4096,physical_block_size=4096"]
 image = {path = "{{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme1n1.img", size = "{{ local.env.get('XNVME_USFS_GUEST_DRIVE', '8G') }}"}
 
+[rig.devices.nvme2]
+provider = "qemu"
+device = "nvme,mdts=7,ioeventfd=on,max_ioqpairs=3"
+serial = "xnvmeusfs2"
+drives = ["id=nvme2n1,file={{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme2n1.img,format=raw,if=none,discard=on,detect-zeroes=unmap,cache=none,aio=threads"]
+children = ["nvme-ns,drive=nvme2n1,nsid=1,logical_block_size=4096,physical_block_size=4096"]
+image = {path = "{{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme2n1.img", size = "4G"}
+
 [xnvme_usfs]
 # The tree that workflows/xnvme-usfs-build.yaml built on this host. xnvme_usfs_guest_prepare copies the prefix of xNVMe
 # and xnvme usfs, and the adapters' binaries and test data, into the guest at the paths they have on this host.
@@ -72,3 +82,4 @@ hugepages = 256                  # 2 MiB hugepages reserved in the guest, for HO
 homi_id = 1
 homi_heap = 402653184            # bytes of HOMI's DMA heap; docs/getting-started.md says what a queue takes of it
 members = ["0000:01:00.0", "0000:02:00.0"]   # the pool's members, bound to vfio-pci and served by HOMI
+few_queues = "0000:03:00.0"      # a controller with two I/O queues for clients, bound and served as the members are

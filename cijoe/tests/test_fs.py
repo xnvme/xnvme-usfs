@@ -819,26 +819,18 @@ def test_trace(cijoe, device, be_opts, cli_args):
 @xnvme_parametrize(labels=["pcie", "few_queues"], opts=["be"])
 def test_queues(cijoe, device, be_opts, cli_args):
     """
-    A controller with fewer I/O queues than threads asking for one, as consumer drives give: the error says that the
-    process already holds queues there and that the threads need a cap
+    A controller with fewer I/O queues than threads asking for one, as consumer drives give: the threads share queues
 
-    The device labelled "few_queues" has two I/O queues, and is in no pool.
+    The device labelled "few_queues" has two I/O queues for clients, beside the one that HOMI's server keeps, and is in
+    no pool.
     """
 
     homi_id = _served(cijoe, be_opts)
-    poke = f"{POKE} {device['uri']} {homi_id} 0 --read 4096"
+    err, _ = cijoe.run(f"{POKE} {device['uri']} {homi_id} 0 --read 4096 --threads 8 > /dev/null")
+    assert not err, "eight threads could not read through a controller with two queues"
 
-    # The main thread may hold a queue from opening the member, so one reading thread is what is sure to fit in two
-    err, _ = cijoe.run(f"{poke} --threads 1 > /dev/null")
-    assert not err, "one thread could not read through a controller with two queues"
-
-    err, state = cijoe.run(f"{poke} --threads 4 2>&1 > /dev/null")
-    assert err, "four threads each found a queue on a controller with two"
-    assert re.search(
-        rf"cannot create a queue on '{device['uri']}'.*this process holds .* there already.*cap the threads",
-        state.output(),
-        re.S,
-    ), "the error does not say the controller ran out of queues"
+    err, _ = cijoe.run(f"xnvme test usfs-member {device['uri']} {homi_id}")
+    assert not err
 
 
 @xnvme_parametrize(labels=["pcie", "fs"], opts=["be"])

@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 ---
 doc: |
-  Run the adapters' test suites in a QEMU guest with two emulated NVMe controllers, first through uPCIe and HOMI,
+  Run the adapters' test suites in a QEMU guest with emulated NVMe controllers, first through uPCIe and HOMI,
   then through the kernel's backends.
 
-  The workflow boots the guest of systems-devenv with an IOMMU and the two controllers, records the system, and binds
+  The workflow boots the guest of systems-devenv with an IOMMU and three controllers, records the system, and binds
   the controllers to vfio-pci inside the guest. From the tree that workflows/xnvme-usfs-build.yaml built on this host,
   it copies the prefix of xNVMe and xnvme usfs and the adapters' binaries and test data into the guest. It starts
-  'xnvme homi serve' on the controllers and runs each suite as one step, on a pool with the two controllers as
+  'xnvme homi serve' on the controllers and runs each suite as one step, on a pool with the first two controllers as
   members and with 'xnvme usfs serve', DuckDB and RocksDB as HOMI clients; two-pools instead makes a pool of each
   controller and opens both from one DuckDB process. It then stops HOMI.
 
@@ -91,6 +91,11 @@ steps:
   uses: xnvme_usfs_test
   with:
     suite: two-pools
+
+- name: test_few_queues
+  uses: xnvme_usfs_test
+  with:
+    suite: few-queues
 
 - name: test_trace
   uses: xnvme_usfs_test

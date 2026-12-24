@@ -13,7 +13,7 @@
 #   pytest --config configs/test-fs.toml --output /tmp/fs-kernel -k test_stripe_kernel tests/test_fs.py
 #
 # For another machine, replace the entries with its controllers. test_queues needs a controller labelled
-# "few_queues", which has two I/O queues. This file has no such entry.
+# "few_queues", which has two I/O queues for clients. This file has no such entry.
 
 [os]
 name = "debian"

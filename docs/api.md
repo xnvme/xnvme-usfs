@@ -39,9 +39,10 @@ library does not check the session, file and request pointers.
 Several threads may use one session. The library sends one request at a time
 on the session's connection to the server, and modifies the state of a file
 while holding the file's mutex. Each thread submits its commands on its own
-queues, so reads and writes from different threads run concurrently. The
-thread that submitted an asynchronous request is the thread that polls it and
-waits for it, because the request's commands are on that thread's queues.
+queues, or shares a queue where a drive has none left, so reads and writes from
+different threads run concurrently. The thread that submitted an asynchronous
+request is the thread that polls it and waits for it, because only that thread
+finishes the request.
 
 ## An example
 

@@ -61,6 +61,7 @@ controllers.
     test/with-xnvme-usfs.sh test/rocksdb.sh
     test/with-xnvme-usfs.sh test/two-engines.sh
     test/two-pools.sh                               # a pool on each of the first two controllers, one DuckDB
+    test/few-queues.sh                              # more threads than queues, on a controller that has two for clients
     test/with-xnvme-usfs.sh test/bench.sh
 
 ## License

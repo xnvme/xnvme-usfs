@@ -18,6 +18,9 @@ pools of one member each:
   rocksdb       RocksDB through the plugin: its file system and basic database tests, and db_bench
   two-engines   DuckDB and RocksDB on one pool at once, each database checked after
   two-pools     one DuckDB process with a database on each of two pools, a pool to each member
+  few-queues    on the controller xnvme_usfs.guest.few_queues, which has two I/O queues for clients, more threads than
+                queues: xnvme-test-usfs-member, the error of a process that finds every queue taken, and
+                xnvme-usfs-bench
   trace         what each engine asks of the library, by operation and size, from XNVME_USFS_TRACE
 
 With --backend io_uring, io_uring_direct or io_uring_cmd, the members are reached through the kernel's nvme driver
@@ -52,6 +55,7 @@ SUITES = {
     "rocksdb": "test/with-xnvme-usfs.sh test/rocksdb.sh",
     "two-engines": "test/with-xnvme-usfs.sh test/two-engines.sh",
     "two-pools": "test/two-pools.sh",
+    "few-queues": "test/few-queues.sh && test/with-xnvme-usfs.sh test/bench.sh",
     "trace": "TRACE_DIR=/var/tmp/xnvme-usfs-trace test/with-xnvme-usfs.sh test/trace.sh",
 }
 
@@ -66,6 +70,11 @@ def add_args(parser: ArgumentParser):
 def main(args, cijoe):
     p = paths(cijoe)
     bdfs = cijoe.getconf("xnvme_usfs.guest.members", [])
+    if args.suite == "few-queues":
+        bdfs = [cijoe.getconf("xnvme_usfs.guest.few_queues", "")]
+        if not bdfs[0]:
+            log.error("the suite few-queues needs the controller xnvme_usfs.guest.few_queues")
+            return errno.EINVAL
     homi_id = int(cijoe.getconf("xnvme_usfs.guest.homi_id", 1))
     if args.backend == "upcie":
         env = f"TMPDIR=/var/tmp XNVME_USFS_HOMI_ID={homi_id} XNVME_USFS_MEMBER='{' '.join(bdfs)}'"

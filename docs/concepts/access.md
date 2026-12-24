@@ -45,15 +45,16 @@ xnvme usfs writes zeros where the NVMe Write Zeroes command fails.
 
 ## Queues
 
-Each thread of a process has its own queue on each drive that the thread uses.
-xnvme usfs creates the queue when the thread first submits a command to the
-drive. Threads therefore do not wait for each other to submit. A queue has a
+Each thread of a process has its own queue on each drive that the thread uses,
+for as long as the drive has queues left. xnvme usfs creates the queue when the
+thread first submits a command to the drive. Threads with queues of their own do
+not wait for each other to submit. A queue has a
 depth of 32 commands and one slot of DMA memory per command, and a slot has
 the size of the largest command. xnvme usfs allocates two slots with the queue,
 and each other slot when a command first needs it. When the allocation of a
 further slot fails, the queue continues with the slots it has. When the thread
-exits, xnvme usfs waits for the queue's commands in flight to complete and then
-destroys the queue.
+exits, xnvme usfs waits for the thread's commands in flight to complete and then
+destroys the queue, unless other threads share it.
 
 The largest command on a drive transfers the smallest of 65536 blocks, 256 KiB
 and the controller's maximum data transfer size, rounded down to whole blocks.
@@ -62,10 +63,13 @@ flight at the same time.
 
 A controller supports a limited number of I/O queues, and under `upcie` the
 HOMI server also limits the number of queues of one client over all its
-controllers. Every thread of every process that uses a drive has one queue on
-the drive, including the thread of the pool's server. When the creation of a
-queue fails, the error message states how many queues the process already has
-on that drive. Run fewer threads on the pool to stay within the limit.
+controllers. The thread of the pool's server has a queue on each drive too. When
+the creation of a queue fails, the thread shares the queue of the client's
+other threads that has the fewest threads. Threads that share a queue take turns
+to submit and to poll, and share its depth of 32 commands. A client whose first
+thread finds no queue left on a drive has none to share, and its request fails.
+Where several clients use a drive with few queues, run fewer threads in each to
+leave queues for the others.
 
 ## Reads and writes
 
