@@ -66,9 +66,9 @@ jobs:
           path: .ccache
           key: ccache-${{ runner.os }}-${{ github.sha }}
           restore-keys: ccache-${{ runner.os }}-
-      # The DuckDB and RocksDB builds, the two container images, the guest image and the guest's two sparse 8 GiB
-      # drives need room. The step removes the toolchains and images preinstalled on the runner that the job does not
-      # use, and creates /mnt/xnvme-usfs, since /mnt has room.
+      # The DuckDB and RocksDB builds, the two container images, the guest image and the guest's sparse drives, two of
+      # 8 GiB and one of 4 GiB, need room. The step removes the toolchains and images preinstalled on the runner that
+      # the job does not use, and creates /mnt/xnvme-usfs, since /mnt has room.
       - name: Free room on the runner
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \

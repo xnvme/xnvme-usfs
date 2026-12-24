@@ -59,7 +59,7 @@ workflow keeps that tree and builds nothing.
       cijoe workflows/xnvme-usfs-guest.yaml -c configs/qemu-guest.toml -o cijoe-output-guest --skip-report
 
 The workflow boots the Ubuntu 26.10 guest of systems-devenv with an IOMMU and
-two emulated NVMe controllers. Inside the guest it binds the controllers to
+emulated NVMe controllers. Inside the guest it binds the controllers to
 vfio-pci and starts `xnvme homi serve` on them. It then runs each test suite
 as a step of its own, on a pool of both controllers that `xnvme usfs serve`
 serves. The suites are:

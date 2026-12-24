@@ -5,7 +5,7 @@ xnvme_usfs_homi: start or stop the HOMI server holding the pool's controllers
 ===========================================================================
 
 Starting runs 'xnvme homi serve', of the xNVMe that xnvme_usfs_build installed, on the members named by
-xnvme_usfs.guest.members, with a heap large enough for every client thread's queue, and waits until 'xnvme homi status'
+xnvme_usfs.guest.members and the controller xnvme_usfs.guest.few_queues where the config names one, with a heap large enough for every client thread's queue, and waits until 'xnvme homi status'
 reports every controller up. Stopping signals it and prints its log, so a failing run shows what HOMI saw.
 
 On a host whose boot brings HOMI up, xnvme_usfs.lab.units.prefix names where its units' binaries are installed, and
@@ -81,7 +81,8 @@ def add_args(parser: ArgumentParser):
 
 
 def main(args, cijoe):
-    members = " ".join(cijoe.getconf("xnvme_usfs.guest.members", []))
+    few = cijoe.getconf("xnvme_usfs.guest.few_queues", "")
+    members = " ".join(cijoe.getconf("xnvme_usfs.guest.members", []) + ([few] if few else []))
     homi_id = int(cijoe.getconf("xnvme_usfs.guest.homi_id", 1))
     heap = int(cijoe.getconf("xnvme_usfs.guest.homi_heap", 268435456))
     homi = f"{paths(cijoe)['prefix']}/bin/xnvme homi"

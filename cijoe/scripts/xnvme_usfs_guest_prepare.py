@@ -5,7 +5,7 @@ xnvme_usfs_guest_prepare: make the guest ready for HOMI and copy the build in
 ===========================================================================
 
 Waits for ssh, installs the libraries the binaries link, reserves hugepages for HOMI's DMA heap, checks that the
-guest has an IOMMU, binds the pool's members to vfio-pci, and copies into the guest, at the paths they have on this
+guest has an IOMMU, binds the pool's members and xnvme_usfs.guest.few_queues to vfio-pci, and copies into the guest, at the paths they have on this
 host, what the suites need of the tree xnvme_usfs_build built at xnvme_usfs.tree: the install prefix of xNVMe and
 xnvme usfs, and the adapters' binaries and test data, since DuckDB's test runner changes into the directory it was compiled in.
 
@@ -108,7 +108,8 @@ def main(args, cijoe):
             log.error(f"failed: {cmd}")
             return err
 
-    for bdf in members:
+    few = cijoe.getconf("xnvme_usfs.guest.few_queues", "")
+    for bdf in members + ([few] if few else []):
         err = bind(cijoe, bdf, "vfio-pci")
         if err:
             return err

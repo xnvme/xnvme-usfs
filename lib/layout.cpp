@@ -341,13 +341,18 @@ public:
 		return base;
 	}
 
+	struct HwQueue;
 	struct ThreadQueue;
-	//! Waits for the commands in flight on the queue of an exiting thread, then frees the queue.
-	void Release(ThreadQueue *queue);
+	//! Waits for the commands of an exiting thread to complete, then frees the queue unless other threads share it.
+	void Release(ThreadQueue *t);
 
 private:
-	//! The calling thread's queue on this drive, made on first use.
+	//! The calling thread's place on a queue of this drive, taken on first use: on a queue made for the thread, or,
+	//! where none can be made, on the queue of this process that the fewest threads share.
 	ThreadQueue &Queue();
+	//! A new queue, or null with 'err' set to a negative errno.
+	std::unique_ptr<HwQueue> MakeQueue(int &err);
+	void FreeQueues();
 	void BeginDirect(uint8_t opc, void *dma, uint64_t nbytes, uint64_t offset, Completion *c);
 	//! Narrows the drive to partition 'number' of the namespace's GPT.
 	void OpenPartition(uint32_t number, bool raid);
@@ -369,24 +374,27 @@ private:
 	uint64_t id = 0;
 	Member::Stats *stats;
 	std::mutex queues_lock;
-	std::vector<ThreadQueue *> queues;
+	std::vector<HwQueue *> queues;
 	//! Held by writes that cover a block only in part, between reading the block and writing it back.
 	std::mutex rmw;
 };
 
-// A thread's queue on a drive: QUEUE_DEPTH commands of at most SLOT_MAX bytes, each with a slot of DMA memory, which
-// under uPCIe comes from the HOMI server's heap. The queue has QUEUE_DEPTH slots, so a command that has a slot has a
-// place in the queue. The HOMI server has one heap for all the drives it holds, and every thread of every client has
+// A queue on a drive: QUEUE_DEPTH commands of at most SLOT_MAX bytes, each with a slot of DMA memory, which under
+// uPCIe comes from the HOMI server's heap. The queue has QUEUE_DEPTH slots, so a command that has a slot has a place
+// in the queue. The HOMI server has one heap for all the drives it holds, and every thread of every client has
 // a queue on each drive of its member, so a slot's memory is allocated when a command first needs it, not when the
-// queue is made.
+// queue is made. A controller may grant fewer queues than there are threads, some consumer drives 15, and the threads
+// left without one share the queues of the others.
 static constexpr uint32_t QUEUE_DEPTH = 32;
 static constexpr uint64_t SLOT_MAX = 256ULL << 10;
 //! Slots allocated with the queue: a write covering a block in part holds one while it reads the block into another.
 static constexpr uint32_t QUEUE_SLOTS_FIRST = 2;
 
-struct Drive::ThreadQueue {
+struct Drive::HwQueue {
 	struct Pending {
-		ThreadQueue *queue;
+		HwQueue *queue;
+		//! The thread that submitted the command; null once that thread has exited without the command completing.
+		ThreadQueue *thread;
 		uint32_t slot;
 		//! Where a read's bytes go, from where in the slot, and how many; null for writes and flushes.
 		uint8_t *copy_to;
@@ -395,6 +403,10 @@ struct Drive::ThreadQueue {
 		Completion *completion;
 	};
 
+	//! Held for every use of the queue and of the members below, which the queue's threads share.
+	std::mutex lock;
+	//! The threads on the queue, more than one where the drive had no queue left. Under the drive's queues_lock.
+	std::vector<ThreadQueue *> threads;
 	xnvme_queue *queue = nullptr;
 	//! Reads and writes complete with the bytes moved, and the end of the device as a short count, not an error.
 	bool counted = false;
@@ -413,8 +425,6 @@ struct Drive::ThreadQueue {
 	uint64_t submitted[QUEUE_DEPTH];
 	uint8_t latency_class[QUEUE_DEPTH];
 	Member::Stats *stats = nullptr;
-	//! Set by a command that failed since the last Finish on this queue.
-	bool failed = false;
 
 	uint8_t *Slot(uint32_t slot) {
 		return slots[slot];
@@ -428,6 +438,44 @@ struct Drive::ThreadQueue {
 	}
 };
 
+//! A thread's place on a queue. Whichever thread of the queue finds a command completed copies a read's bytes and
+//! frees the slot, so that a thread that does not poll holds up no other, and leaves the command in 'landed' of the
+//! thread that submitted it. Only that thread touches its Completions, in Land.
+struct Drive::ThreadQueue {
+	struct Landed {
+		Completion *completion;
+		bool failed;
+		//! The command succeeded but moved 'moved' of 'nbytes' bytes
+		bool moved_less;
+		//! The status field of the command's completion queue entry
+		uint16_t status;
+		uint64_t moved;
+		uint64_t nbytes;
+	};
+
+	HwQueue *hw = nullptr;
+	//! Under the queue's lock.
+	std::vector<Landed> landed;
+	//! The commands taken from 'landed', kept for its memory.
+	std::vector<Landed> landing;
+	//! The thread's commands that Land has not seen.
+	uint32_t outstanding = 0;
+	//! Set by a command that failed since the thread's last Finish.
+	bool failed = false;
+};
+
+//! Locks the queue. A lock is held for a poll or a submission, too short to sleep for, and the threads that poll take
+//! it again at once, so a thread that slept would find it taken; hence the tries first.
+static std::unique_lock<std::mutex> Hold(Drive::HwQueue &q) {
+	std::unique_lock<std::mutex> hold(q.lock, std::try_to_lock);
+	for (int i = 0; i < 1000 && !hold.owns_lock() && !hold.try_lock(); i++) {
+	}
+	if (!hold.owns_lock()) {
+		hold.lock();
+	}
+	return hold;
+}
+
 static uint64_t SteadyNs() {
 	return uint64_t(
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
@@ -440,62 +488,44 @@ static uint64_t Moved(const struct xnvme_cmd_ctx *ctx) {
 }
 
 static void Completed(struct xnvme_cmd_ctx *ctx, void *arg) {
-	auto p = static_cast<Drive::ThreadQueue::Pending *>(arg);
+	auto p = static_cast<Drive::HwQueue::Pending *>(arg);
+	auto &q = *p->queue;
 	bool failed = xnvme_cmd_ctx_cpl_status(ctx) != 0;
-	auto opc = p->queue->opc[p->slot];
-	bool moved_less = !failed && p->queue->counted &&
-	                  (opc == XNVME_SPEC_NVM_READ_OPCODE || opc == XNVME_SPEC_NVM_WRITE_OPCODE) &&
-	                  Moved(ctx) != p->queue->nbytes[p->slot];
+	auto opc = q.opc[p->slot];
+	auto nbytes = q.nbytes[p->slot];
+	bool moved_less = !failed && q.counted &&
+	                  (opc == XNVME_SPEC_NVM_READ_OPCODE || opc == XNVME_SPEC_NVM_WRITE_OPCODE) && Moved(ctx) != nbytes;
 	failed = failed || moved_less;
-	// A command of a request reports its failure to the request's Completion only. Finish reads the queue's flag, and
-	// such a request never calls Finish, so the flag would make a later, unrelated Finish throw
-	if (failed && !p->completion) {
-		p->queue->failed = true;
-	} else if (!failed && p->copy_to) {
-		memcpy(p->copy_to, p->queue->Slot(p->slot) + p->copy_from, p->copy_nbytes);
+	if (!failed && p->copy_to && p->thread) {
+		memcpy(p->copy_to, q.Slot(p->slot) + p->copy_from, p->copy_nbytes);
 	}
-	p->queue->free_slots.push_back(p->slot);
-	xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
-	auto &s = *p->queue->stats;
+	auto &s = *q.stats;
 	s.in_flight--;
-	if (p->queue->opc[p->slot] == XNVME_SPEC_NVM_READ_OPCODE) {
+	if (opc == XNVME_SPEC_NVM_READ_OPCODE) {
 		s.reads_in_flight--;
 		if (!failed) {
 			s.reads++;
-			s.read_bytes += p->queue->nbytes[p->slot];
-			uint64_t us = (SteadyNs() - p->queue->submitted[p->slot]) / 1000;
+			s.read_bytes += nbytes;
+			uint64_t us = (SteadyNs() - q.submitted[p->slot]) / 1000;
 			int bucket = 0;
 			while (bucket < Member::Stats::LATENCY_BUCKETS - 1 && us >= (uint64_t(1) << bucket)) {
 				bucket++;
 			}
-			s.read_latency[p->queue->latency_class[p->slot]][bucket]++;
+			s.read_latency[q.latency_class[p->slot]][bucket]++;
 		}
-	} else if (p->queue->opc[p->slot] == XNVME_SPEC_NVM_WRITE_OPCODE) {
+	} else if (opc == XNVME_SPEC_NVM_WRITE_OPCODE) {
 		s.writes_in_flight--;
 		if (!failed) {
 			s.writes++;
-			s.write_bytes += p->queue->nbytes[p->slot];
+			s.write_bytes += nbytes;
 		}
 	}
-	if (auto c = p->completion) {
-		if (failed && !c->status) {
-			c->status = EIO;
-			char why[64];
-			if (moved_less) {
-				snprintf(why, sizeof(why), "transferred %u of %llu bytes", (unsigned)Moved(ctx),
-				         (unsigned long long)p->queue->nbytes[p->slot]);
-			} else {
-				auto status = ctx->cpl.status;
-				snprintf(why, sizeof(why), "NVMe status type 0x%x, code 0x%02x",
-				         (unsigned)xnvme_bits_get(status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT),
-				         (unsigned)xnvme_bits_get(status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC));
-			}
-			c->why = why;
-		}
-		if (--c->outstanding == 0 && c->done) {
-			c->done(c, c->arg);
-		}
+	if (p->thread) {
+		p->thread->landed.push_back(
+		    {p->completion, failed, moved_less, ctx->cpl.status, moved_less ? Moved(ctx) : nbytes, nbytes});
 	}
+	q.free_slots.push_back(p->slot);
+	xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
 }
 
 //! Hands each command that completed on 'queue' to Completed. Returns 0, also where xnvme_queue_reap() asks to be
@@ -510,17 +540,60 @@ static int ReapQueue(struct xnvme_queue *queue) {
 	return err == -EINTR || err == -EAGAIN || err == -EBUSY ? 0 : err;
 }
 
-//! Waits until nothing is in flight on 'queue', ignoring a failed queue, before the queue is torn down or after a
-//! submission threw
-static void ReapAll(struct xnvme_queue *queue) {
-	while (xnvme_queue_get_outstanding(queue) && ReapQueue(queue) == 0) {
+//! Reports the calling thread's commands that completed, on whichever thread, to their Completions. A command of a
+//! request reports its failure to the request's Completion only. Finish reads the thread's flag, and such a request
+//! never calls Finish, so the flag would make a later, unrelated Finish throw.
+static void Land(Drive::ThreadQueue &t) {
+	for (auto &l : t.landing) {
+		t.outstanding--;
+		auto c = l.completion;
+		if (!c) {
+			t.failed = t.failed || l.failed;
+			continue;
+		}
+		if (l.failed && !c->status) {
+			c->status = EIO;
+			char why[64];
+			if (l.moved_less) {
+				snprintf(why, sizeof(why), "transferred %llu of %llu bytes", (unsigned long long)l.moved,
+				         (unsigned long long)l.nbytes);
+			} else {
+				snprintf(why, sizeof(why), "NVMe status type 0x%x, code 0x%02x",
+				         (unsigned)xnvme_bits_get(l.status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SCT),
+				         (unsigned)xnvme_bits_get(l.status, XNVME_SPEC_BASE_COMPLETION_QUEUE_ENTRY_STATUS_SC));
+			}
+			c->why = why;
+		}
+		if (--c->outstanding == 0 && c->done) {
+			c->done(c, c->arg);
+		}
+	}
+	t.landing.clear();
+}
+
+//! Reaps the calling thread's queue and lands the thread's commands, without waiting. Returns as ReapQueue.
+static int ReapThread(Drive::ThreadQueue &t) {
+	int err;
+	{
+		auto hold = Hold(*t.hw);
+		err = ReapQueue(t.hw->queue);
+		t.landing.swap(t.landed);
+	}
+	Land(t);
+	return err;
+}
+
+//! Waits until nothing the calling thread submitted is in flight, ignoring a failed queue, before the thread leaves
+//! the queue or after a submission threw
+static void ReapAll(Drive::ThreadQueue &t) {
+	while (t.outstanding && ReapThread(t) == 0) {
 	}
 }
 
 //! Takes a free slot, polling the queue until one is free; with 'buffer', a slot with its DMA memory. Where the
 //! allocation of a slot's memory fails, the slots without memory are removed from the free slots, and the queue
-//! continues with the slots that have memory.
-static uint32_t TakeSlot(Drive::ThreadQueue &q, bool buffer = true) {
+//! continues with the slots that have memory. The caller holds the queue's lock.
+static uint32_t TakeSlot(Drive::HwQueue &q, bool buffer = true) {
 	for (;;) {
 		while (q.free_slots.empty()) {
 			if (ReapQueue(q.queue) < 0) {
@@ -622,43 +695,46 @@ void PacedWait(int cls, bool (*done)(void *arg), void *arg) {
 	}
 }
 
-//! Waits until nothing the calling thread started on 'q' is in flight.
-static void Drain(Drive::ThreadQueue &q, int cls) {
+//! Waits until nothing the calling thread started is in flight. The caller does not hold the queue's lock.
+static void Drain(Drive::ThreadQueue &t, int cls) {
 	PacedWait(
 	    cls,
 	    [](void *arg) {
-		    auto queue = static_cast<xnvme_queue *>(arg);
-		    if (ReapQueue(queue) < 0) {
+		    auto &mine = *static_cast<Drive::ThreadQueue *>(arg);
+		    if (ReapThread(mine) < 0) {
 			    Fail(EIO, "xnvme usfs: polling a queue failed");
 		    }
-		    return xnvme_queue_get_outstanding(queue) == 0;
+		    return mine.outstanding == 0;
 	    },
-	    q.queue);
+	    &t);
 }
 
-//! Runs 'issue', and on an exception waits for the commands it left in flight before rethrowing: their completions
-//! write to the caller's frame.
+//! Runs 'issue' with the queue's lock held, and on an exception waits for the commands it left in flight before
+//! rethrowing: their completions write to the caller's frame.
 template <class F>
-static void Issue(Drive::ThreadQueue &q, F issue) {
+static void Issue(Drive::ThreadQueue &t, F issue) {
 	try {
-		issue();
+		auto hold = Hold(*t.hw);
+		issue(hold);
 	} catch (...) {
-		ReapAll(q.queue);
+		ReapAll(t);
 		throw;
 	}
 }
 
 //! Submits a command on the queue, whose slot 'slot' and completion record the caller has filled. 'opc' is a read,
 //! a write or a flush; reads and writes move 'nbytes' at byte 'offset' through the slot, or through 'data', DMA
-//! memory of the caller's, when given.
-static void Submit(Drive::ThreadQueue &q, uint32_t slot, uint8_t opc, uint32_t nsid, uint32_t lba_nbytes,
+//! memory of the caller's, when given. The caller holds the queue's lock.
+static void Submit(Drive::ThreadQueue &t, uint32_t slot, uint8_t opc, uint32_t nsid, uint32_t lba_nbytes,
                    uint64_t offset, uint64_t nbytes, void *data = nullptr) {
+	auto &q = *t.hw;
 	offset += q.base;
 	auto ctx = xnvme_queue_get_cmd_ctx(q.queue);
 	xnvme_cmd_ctx_set_data(ctx, &q.pending[slot]);
 	if (q.pending[slot].completion) {
 		q.pending[slot].completion->outstanding++;
 	}
+	t.outstanding++;
 	q.opc[slot] = opc;
 	q.nbytes[slot] = nbytes;
 	q.stats->in_flight++;
@@ -714,6 +790,7 @@ static void Submit(Drive::ThreadQueue &q, uint32_t slot, uint8_t opc, uint32_t n
 		if (q.pending[slot].completion) {
 			q.pending[slot].completion->outstanding--;
 		}
+		t.outstanding--;
 		q.stats->in_flight--;
 		if (opc == XNVME_SPEC_NVM_READ_OPCODE) {
 			q.stats->reads_in_flight--;
@@ -818,11 +895,7 @@ Drive::Drive(const std::string &path_p, const Access &access, Member::Stats &sta
 		} catch (...) {
 			// The drive is not in the registry yet, so the thread's exit would not release the queue
 			Threads().Get().map.erase(id);
-			for (auto q : queues) {
-				xnvme_queue_term(q->queue);
-				q->FreeSlots();
-				delete q;
-			}
+			FreeQueues();
 			xnvme_dev_close(dev);
 			throw;
 		}
@@ -900,24 +973,72 @@ Drive::~Drive() {
 	auto &drives = Drives();
 	std::lock_guard<std::mutex> guard(drives.lock);
 	drives.map.erase(id);
-	for (auto q : queues) {
-		xnvme_queue_term(q->queue);
-		q->FreeSlots();
-		delete q;
-	}
+	FreeQueues();
 	if (dev) {
 		xnvme_dev_close(dev);
 	}
 }
 
-void Drive::Release(ThreadQueue *q) {
-	std::lock_guard<std::mutex> guard(queues_lock);
-	queues.erase(std::find(queues.begin(), queues.end(), q));
+void Drive::FreeQueues() {
+	for (auto q : queues) {
+		for (auto t : q->threads) {
+			delete t;
+		}
+		xnvme_queue_term(q->queue);
+		q->FreeSlots();
+		delete q;
+	}
+	queues.clear();
+}
+
+void Drive::Release(ThreadQueue *t) {
 	// A command still in flight would complete into a freed slot, and its request would never complete
-	ReapAll(q->queue);
-	xnvme_queue_term(q->queue);
-	q->FreeSlots();
-	delete q;
+	ReapAll(*t);
+	auto q = t->hw;
+	if (t->outstanding) {
+		// The queue failed; should another thread still find these commands completed, no one waits for them
+		auto hold = Hold(*q);
+		for (auto &p : q->pending) {
+			if (p.thread == t) {
+				p.thread = nullptr;
+			}
+		}
+	}
+	std::lock_guard<std::mutex> guard(queues_lock);
+	q->threads.erase(std::find(q->threads.begin(), q->threads.end(), t));
+	delete t;
+	if (q->threads.empty()) {
+		queues.erase(std::find(queues.begin(), queues.end(), q));
+		xnvme_queue_term(q->queue);
+		q->FreeSlots();
+		delete q;
+	}
+}
+
+std::unique_ptr<Drive::HwQueue> Drive::MakeQueue(int &err) {
+	std::unique_ptr<HwQueue> q(new HwQueue());
+	q->dev = dev;
+	q->counted = counted;
+	q->slot_nbytes = chunk;
+	q->base = base;
+	q->stats = stats;
+	err = 0;
+	for (uint32_t s = 0; s < QUEUE_SLOTS_FIRST && !err; s++) {
+		q->slots[s] = static_cast<uint8_t *>(xnvme_buf_alloc(dev, chunk));
+		err = q->slots[s] ? 0 : -ENOMEM;
+	}
+	if (!err) {
+		err = xnvme_queue_init(dev, QUEUE_DEPTH, XNVME_QUEUE_REAP, &q->queue);
+	}
+	if (err) {
+		q->FreeSlots();
+		return nullptr;
+	}
+	// Last in, first out: the slots with memory are taken before those without
+	for (uint32_t s = QUEUE_DEPTH; s-- > 0;) {
+		q->free_slots.push_back(s);
+	}
+	return q;
 }
 
 Drive::ThreadQueue &Drive::Queue() {
@@ -926,63 +1047,51 @@ Drive::ThreadQueue &Drive::Queue() {
 	if (it != mine.end()) {
 		return *it->second;
 	}
-	std::unique_ptr<ThreadQueue> q(new ThreadQueue());
-	q->dev = dev;
-	q->counted = counted;
-	q->slot_nbytes = chunk;
-	q->base = base;
-	q->stats = stats;
-	for (uint32_t s = 0; s < QUEUE_SLOTS_FIRST; s++) {
-		q->slots[s] = static_cast<uint8_t *>(xnvme_buf_alloc(dev, chunk));
-		if (!q->slots[s]) {
-			q->FreeSlots();
-			Fail(ENOMEM, "xnvme usfs: cannot allocate %llu bytes of DMA memory for a queue on '%s'",
-			     (unsigned long long)(QUEUE_SLOTS_FIRST * chunk), path.c_str());
-		}
-	}
-	int err = xnvme_queue_init(dev, QUEUE_DEPTH, XNVME_QUEUE_REAP, &q->queue);
-	if (err) {
-		q->FreeSlots();
-		size_t held;
-		{
-			std::lock_guard<std::mutex> guard(queues_lock);
-			held = queues.size();
-		}
+	std::unique_ptr<ThreadQueue> t(new ThreadQueue());
+	int err;
+	auto made = MakeQueue(err);
+	std::lock_guard<std::mutex> guard(queues_lock);
+	if (made) {
+		t->hw = made.get();
+		queues.push_back(made.release());
+	} else if (!queues.empty()) {
+		t->hw = *std::min_element(queues.begin(), queues.end(), [](const HwQueue *a, const HwQueue *b) {
+			return a->threads.size() < b->threads.size();
+		});
+	} else {
 		// A controller with no I/O queue left fails the creation without a status that says so
 		Fail(-err,
-		     "xnvme usfs: cannot create a queue on '%s': %s; this process holds %zu there already, and the controller, "
-		     "or HOMI's limit per client over all its drives, may allow no more: cap the threads using it",
-		     path.c_str(), strerror(-err), held);
+		     "xnvme usfs: cannot create a queue on '%s': %s, and there is none of this client's to share; the controller, "
+		     "or HOMI's limit per client over all its drives, may allow no more: cap the threads of the drive's other "
+		     "clients",
+		     path.c_str(), strerror(-err));
 	}
-	// Last in, first out: the slots with memory are taken before those without
-	for (uint32_t s = QUEUE_DEPTH; s-- > 0;) {
-		q->free_slots.push_back(s);
-	}
-	std::lock_guard<std::mutex> guard(queues_lock);
-	queues.push_back(q.get());
-	mine[id] = q.get();
-	return *q.release();
+	t->hw->threads.push_back(t.get());
+	mine[id] = t.get();
+	return *t.release();
 }
 
 void Drive::BeginRead(void *buf, uint64_t nbytes, uint64_t offset, Completion *c) {
-	auto &q = Queue();
+	auto &t = Queue();
+	auto &q = *t.hw;
 	uint64_t start = offset / lba_nbytes * lba_nbytes;
 	uint64_t end = AlignUp(offset + nbytes, lba_nbytes);
 	auto out = static_cast<uint8_t *>(buf);
-	Issue(q, [&]() {
+	Issue(t, [&](std::unique_lock<std::mutex> &) {
 		for (uint64_t at = start; at < end; at += chunk) {
 			uint64_t n = std::min(chunk, end - at);
 			uint64_t from = std::max(at, offset);
 			uint64_t to = std::min(at + n, offset + nbytes);
 			auto slot = TakeSlot(q);
-			q.pending[slot] = {&q, slot, out + (from - offset), from - at, to - from, c};
-			Submit(q, slot, XNVME_SPEC_NVM_READ_OPCODE, nsid, lba_nbytes, at, n);
+			q.pending[slot] = {&q, &t, slot, out + (from - offset), from - at, to - from, c};
+			Submit(t, slot, XNVME_SPEC_NVM_READ_OPCODE, nsid, lba_nbytes, at, n);
 		}
 	});
 }
 
 void Drive::BeginWrite(const void *buf, uint64_t nbytes, uint64_t offset, Completion *c) {
-	auto &q = Queue();
+	auto &t = Queue();
+	auto &q = *t.hw;
 	uint64_t start = offset / lba_nbytes * lba_nbytes;
 	uint64_t end = AlignUp(offset + nbytes, lba_nbytes);
 	bool partial = start != offset || end != offset + nbytes;
@@ -994,7 +1103,7 @@ void Drive::BeginWrite(const void *buf, uint64_t nbytes, uint64_t offset, Comple
 		guard.lock();
 	}
 	auto in = static_cast<const uint8_t *>(buf);
-	Issue(q, [&]() {
+	Issue(t, [&](std::unique_lock<std::mutex> &hold) {
 		for (uint64_t at = start; at < end; at += chunk) {
 			uint64_t n = std::min(chunk, end - at);
 			uint64_t from = std::max(at, offset);
@@ -1009,26 +1118,32 @@ void Drive::BeginWrite(const void *buf, uint64_t nbytes, uint64_t offset, Comple
 				for (auto block : {head, tail}) {
 					if ((block == head && from > at) || (block == tail && to < at + n)) {
 						auto scratch = TakeSlot(q);
-						q.pending[scratch] = {&q, scratch, bytes + (block - at), 0, lba_nbytes, nullptr};
-						Submit(q, scratch, XNVME_SPEC_NVM_READ_OPCODE, nsid, lba_nbytes, block, lba_nbytes);
-						Drain(q, WaitClass(lba_nbytes));
-						if (q.failed) {
-							q.failed = false;
+						q.pending[scratch] = {&q, &t, scratch, bytes + (block - at), 0, lba_nbytes, nullptr};
+						Submit(t, scratch, XNVME_SPEC_NVM_READ_OPCODE, nsid, lba_nbytes, block, lba_nbytes);
+						hold.unlock();
+						Drain(t, WaitClass(lba_nbytes));
+						hold.lock();
+						if (t.failed) {
+							t.failed = false;
 							Fail(EIO, "xnvme usfs: reading the block at %llu on '%s' to merge a write failed",
 							     (unsigned long long)block, path.c_str());
 						}
 					}
 				}
 			} catch (...) {
+				if (!hold.owns_lock()) {
+					hold.lock();
+				}
 				q.free_slots.push_back(slot);
 				throw;
 			}
 			memcpy(bytes + (from - at), in + (from - offset), to - from);
-			q.pending[slot] = {&q, slot, nullptr, 0, 0, c};
-			Submit(q, slot, XNVME_SPEC_NVM_WRITE_OPCODE, nsid, lba_nbytes, at, n);
+			q.pending[slot] = {&q, &t, slot, nullptr, 0, 0, c};
+			Submit(t, slot, XNVME_SPEC_NVM_WRITE_OPCODE, nsid, lba_nbytes, at, n);
 		}
 		if (partial) {
-			Drain(q, WaitClass(nbytes));
+			hold.unlock();
+			Drain(t, WaitClass(nbytes));
 		}
 	});
 }
@@ -1088,12 +1203,13 @@ void Drive::BeginDirect(uint8_t opc, void *dma, uint64_t nbytes, uint64_t offset
 		Fail(EINVAL, "xnvme usfs: a direct transfer of %llu bytes at %llu on '%s' is not whole blocks",
 		     (unsigned long long)nbytes, (unsigned long long)offset, path.c_str());
 	}
-	auto &q = Queue();
-	Issue(q, [&]() {
+	auto &t = Queue();
+	auto &q = *t.hw;
+	Issue(t, [&](std::unique_lock<std::mutex> &) {
 		for (uint64_t at = 0; at < nbytes; at += chunk) {
 			auto slot = TakeSlot(q, false);
-			q.pending[slot] = {&q, slot, nullptr, 0, 0, c};
-			Submit(q, slot, opc, nsid, lba_nbytes, offset + at, std::min(chunk, nbytes - at),
+			q.pending[slot] = {&q, &t, slot, nullptr, 0, 0, c};
+			Submit(t, slot, opc, nsid, lba_nbytes, offset + at, std::min(chunk, nbytes - at),
 			       static_cast<uint8_t *>(dma) + at);
 		}
 	});
@@ -1108,40 +1224,42 @@ void Drive::BeginWriteDirect(const void *dma, uint64_t nbytes, uint64_t offset, 
 }
 
 void Drive::BeginFlush(Completion *c) {
-	auto &q = Queue();
-	Issue(q, [&]() {
+	auto &t = Queue();
+	auto &q = *t.hw;
+	Issue(t, [&](std::unique_lock<std::mutex> &) {
 		auto slot = TakeSlot(q, false);
-		q.pending[slot] = {&q, slot, nullptr, 0, 0, c};
-		Submit(q, slot, XNVME_SPEC_IO_FLUSH_OPCODE, nsid, lba_nbytes, 0, 0);
+		q.pending[slot] = {&q, &t, slot, nullptr, 0, 0, c};
+		Submit(t, slot, XNVME_SPEC_IO_FLUSH_OPCODE, nsid, lba_nbytes, 0, 0);
 	});
 }
 
 void Drive::Reap() {
-	auto &q = Queue();
-	if (ReapQueue(q.queue) < 0) {
+	auto &t = Queue();
+	if (ReapThread(t) < 0) {
 		Fail(EIO, "xnvme usfs: polling a queue on '%s' failed", path.c_str());
 	}
 }
 
 void Drive::Finish(int cls) {
-	auto &q = Queue();
-	Drain(q, cls);
-	if (q.failed) {
-		q.failed = false;
+	auto &t = Queue();
+	Drain(t, cls);
+	if (t.failed) {
+		t.failed = false;
 		Fail(EIO, "xnvme usfs: a command on '%s' failed", path.c_str());
 	}
 }
 
 void Drive::Zero(uint64_t offset, uint64_t nbytes) {
-	auto &q = Queue();
+	auto &t = Queue();
+	auto &q = *t.hw;
 	// A command clears at most 65536 blocks, nlb being 16 bits and zero-based
 	uint64_t most = uint64_t(lba_nbytes) << 16;
 	try {
-		Issue(q, [&]() {
+		Issue(t, [&](std::unique_lock<std::mutex> &) {
 			for (uint64_t at = offset; at < offset + nbytes; at += most) {
 				auto slot = TakeSlot(q, false);
-				q.pending[slot] = {&q, slot, nullptr, 0, 0, nullptr};
-				Submit(q, slot, XNVME_SPEC_NVM_WRITE_ZEROES_OPCODE, nsid, lba_nbytes, at,
+				q.pending[slot] = {&q, &t, slot, nullptr, 0, 0, nullptr};
+				Submit(t, slot, XNVME_SPEC_NVM_WRITE_ZEROES_OPCODE, nsid, lba_nbytes, at,
 				       std::min(most, offset + nbytes - at));
 			}
 		});
