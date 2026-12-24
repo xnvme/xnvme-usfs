@@ -121,7 +121,7 @@ cache to each client when the client connects. A read of more than
 `--cache-fill-max` bytes, 128 KiB by default, reads past the cache without
 filling it, and with 0 every read fills it. A handle opened with `uncached`
 set in `struct xnvme_usfs_open_opts` bypasses the cache.
-[The cache](concepts/cache.md) describes the cache.
+[The cache](concepts/cache.md) describes the cache and when to use it.
 
 The server writes the pool's table when a request changes the table, for
 example when a client commits a file. The server does not write the table
