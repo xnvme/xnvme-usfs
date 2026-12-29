@@ -401,6 +401,30 @@ def test_index(cijoe, device, be_opts, cli_args):
         _stop(cijoe)
 
 
+@xnvme_parametrize(labels=["pcie", "fs"], opts=["be"])
+def test_turns(cijoe, device, be_opts, cli_args):
+    """A request over two members keeps both busy: neither completes more than a queue's depth ahead of the other"""
+
+    homi_id = _served(cijoe, be_opts)
+    access = _access(_controllers(2), homi_id)
+    _workdir(cijoe)
+
+    # An extent holds far more commands than a queue, so that a request that finishes one member first is seen
+    err, _ = cijoe.run(
+        f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 64M --overwrite"
+    )
+    assert not err, "xnvme usfs mkfs failed"
+    _start(cijoe, POOL, access)
+
+    try:
+        err, _ = cijoe.run(
+            f"XNVME_USFS_SOCKET_DIR={WORK} XNVME_USFS_HOMI_ID={homi_id} xnvme test usfs-turns {POOL}"
+        )
+        assert not err
+    finally:
+        _stop(cijoe)
+
+
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_cp(cijoe, device, be_opts, cli_args):
     """'xnvme usfs cp' copies a file into the pool and back out, byte for byte"""

@@ -59,7 +59,7 @@ std::vector<File::Piece> File::Pieces(uint64_t nbytes, uint64_t offset) {
 		uint64_t within = offset % es;
 		uint64_t n = std::min(nbytes, es - within);
 		bool hole = index >= extents.size();
-		pieces.push_back({hole ? 0 : extents[index], hole, within, n});
+		pieces.push_back({hole ? 0 : extents[index], hole, within, n, nullptr, nullptr, 0, 0});
 		offset += n;
 		nbytes -= n;
 	}
@@ -190,25 +190,17 @@ void File::Start(Request &r) {
 			} else if (r.cache && r.op == Io::READ && !r.direct && !r.uncached) {
 				ReadCached(r, p, bytes + at, r.cache->Fills(r.nbytes));
 			} else {
-				auto &m = session->MemberOf(p.extent);
-				if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
-					r.members.push_back(&m);
+				p.buf = bytes + at;
+				p.where = session->OffsetOf(p.extent, p.within);
+				if (r.op == Io::WRITE && r.cache) {
+					r.cache->Drop(ExtentMember(p.extent), p.where, p.nbytes);
+					r.written.push_back({ExtentMember(p.extent), p.where, p.nbytes});
 				}
-				auto where = session->OffsetOf(p.extent, p.within);
-				if (r.direct) {
-					m.BeginReadDirect(bytes + at, p.nbytes, where, &r.completion);
-				} else if (r.op == Io::READ) {
-					m.BeginRead(bytes + at, p.nbytes, where, &r.completion);
-				} else {
-					if (r.cache) {
-						r.cache->Drop(ExtentMember(p.extent), where, p.nbytes);
-						r.written.push_back({ExtentMember(p.extent), where, p.nbytes});
-					}
-					m.BeginWrite(bytes + at, p.nbytes, where, &r.completion);
-				}
+				Transfer(r, p);
 			}
 			at += p.nbytes;
 		}
+		Begin(r, pieces);
 		// xNVMe's upcie queues hold a command until polled, so polling here starts the commands before the caller waits
 		for (auto m : r.members) {
 			m->Reap();
@@ -231,7 +223,7 @@ void File::Start(Request &r) {
 	}
 }
 
-void File::ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill) {
+void File::ReadCached(Request &r, Piece &p, uint8_t *out, bool fill) {
 	auto &cache = *session->cache;
 	uint64_t page = cache.Page();
 	uint32_t member = ExtentMember(p.extent);
@@ -257,12 +249,10 @@ void File::ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill) {
 		return;
 	}
 	session->cache_misses++;
-	auto &m = session->MemberOf(p.extent);
-	if (std::find(r.members.begin(), r.members.end(), &m) == r.members.end()) {
-		r.members.push_back(&m);
-	}
+	Transfer(r, p);
 	if (!fill) {
-		m.BeginRead(out, p.nbytes, where, &r.completion);
+		p.buf = out;
+		p.where = where;
 		return;
 	}
 	// The pages are read whole, into the caller's buffer where the piece is whole pages
@@ -282,7 +272,55 @@ void File::ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill) {
 	}
 	r.fills.push_back(std::move(f));
 	auto &added = r.fills.back();
-	m.BeginRead(added.pages, added.nbytes, added.offset, &r.completion);
+	p.buf = added.pages;
+	p.where = added.offset;
+	p.left = added.nbytes;
+}
+
+void File::Transfer(Request &r, Piece &p) {
+	p.member = &session->MemberOf(p.extent);
+	p.left = p.nbytes;
+	if (std::find(r.members.begin(), r.members.end(), p.member) == r.members.end()) {
+		r.members.push_back(p.member);
+	}
+}
+
+void File::Begin(Request &r, std::vector<Piece> &pieces) {
+	auto begin = [&](Piece &p, uint64_t n) {
+		if (r.direct) {
+			p.member->BeginReadDirect(p.buf, n, p.where, &r.completion);
+		} else if (r.op == Io::READ) {
+			p.member->BeginRead(p.buf, n, p.where, &r.completion);
+		} else {
+			p.member->BeginWrite(p.buf, n, p.where, &r.completion);
+		}
+		p.buf += n;
+		p.where += n;
+		p.left -= n;
+	};
+	if (r.members.size() == 1) {
+		for (auto &p : pieces) {
+			if (p.left) {
+				begin(p, p.left);
+			}
+		}
+		return;
+	}
+	std::vector<size_t> next(r.members.size(), 0);
+	for (bool more = true; more;) {
+		more = false;
+		for (size_t i = 0; i < next.size(); i++) {
+			auto &at = next[i];
+			while (at < pieces.size() && (pieces[at].member != r.members[i] || !pieces[at].left)) {
+				at++;
+			}
+			if (at < pieces.size()) {
+				auto &p = pieces[at];
+				begin(p, std::min(p.left, p.member->TurnBytes(p.where)));
+				more = true;
+			}
+		}
+	}
 }
 
 void File::Modify() {

@@ -13,6 +13,7 @@ if get_option('tests')
     'capi': 'capi.c',
     'hold': 'hold.cpp',
     'crash': 'crash.cpp',
+    'turns': 'turns.cpp',
   }
     executable(
       'xnvme-test-usfs-' + name,

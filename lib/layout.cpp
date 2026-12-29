@@ -1449,6 +1449,13 @@ std::vector<Member::Place> Member::Places() const {
 	return places;
 }
 
+uint64_t Member::TurnBytes(uint64_t offset) const {
+	if (stripe) {
+		return stripe * drives.size() - offset % (stripe * drives.size());
+	}
+	return chunk - offset % lba_nbytes;
+}
+
 template <class F>
 void Member::Split(uint64_t offset, uint64_t nbytes, F piece) {
 	uint64_t done = 0;
