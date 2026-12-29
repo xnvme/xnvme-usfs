@@ -160,6 +160,9 @@ public:
 	uint64_t CommandBytes() const {
 		return chunk;
 	}
+	//! The bytes from 'offset' to transfer in one turn among members: to the end of the first command, or of a
+	//! stripe over all the drives of a set, so that taking turns splits a transfer into no more commands.
+	uint64_t TurnBytes(uint64_t offset) const;
 	//! Reaps what has completed on the calling thread's queues, without waiting.
 	void Reap();
 	//! Waits for everything the calling thread started on this member, and fails if any of it failed.

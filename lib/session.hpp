@@ -116,6 +116,12 @@ public:
 		bool hole;
 		uint64_t within;
 		uint64_t nbytes;
+		//! What Begin has left to transfer: 'left' bytes between 'buf' and 'where' on 'member'; none for a hole, or for
+		//! a piece read from the cache.
+		Member *member;
+		uint8_t *buf;
+		uint64_t where;
+		uint64_t left;
 	};
 
 private:
@@ -146,9 +152,14 @@ private:
 	void WriteStage();
 	//! Splits a range at extent boundaries. Called under 'lock'.
 	std::vector<Piece> Pieces(uint64_t nbytes, uint64_t offset);
-	//! Reads piece 'p' of 'r' into 'out' from the pool's cache where it holds all of the piece's pages, else starts
-	//! reading from the drive, and with 'fill' reads the pages whole and adds a Fill to 'r'.
-	void ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill);
+	//! Reads piece 'p' of 'r' into 'out' from the pool's cache where it holds all of the piece's pages, else has
+	//! Begin read it from the drive, and with 'fill' has it read the pages whole and adds a Fill to 'r'.
+	void ReadCached(Request &r, Piece &p, uint8_t *out, bool fill);
+	//! Marks all of the piece for Begin to transfer, and adds its member to the request's.
+	void Transfer(Request &r, Piece &p);
+	//! Starts the transfers of the pieces. Over several members, each gets one command in turn: starting a command
+	//! waits while the member's queue is full, so a whole extent at a time would leave the other members idle.
+	void Begin(Request &r, std::vector<Piece> &pieces);
 
 	friend class Session;
 

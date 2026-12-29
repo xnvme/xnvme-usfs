@@ -305,11 +305,17 @@ drive has queues left. Threads with queues of their own do not wait for each
 other to submit.
 
 DuckDB's calls stay synchronous. A read or a write of a database file or the
-write-ahead log waits on the calling thread, with every command of the
-request in flight at once over the members. Writes to spill files are written
-behind: the adapter copies the bytes, submits the write asynchronously on the
-calling thread and reaps it later. A read of a spill file copies the bytes of
-the writes still in flight over the bytes that the drives returned.
+write-ahead log waits on the calling thread, with every command of the request
+in flight at once over the members, up to the depth of each queue. Writes to
+spill files are written behind: the adapter copies the bytes, submits the write
+asynchronously on the calling thread and reaps it later. A read of a spill file
+copies the bytes of the writes still in flight over the bytes that the drives
+returned.
+
+A request that covers extents on several members is submitted one command per
+member in turn. A member's queue holds 32 commands, and submitting to a full
+queue waits. A thread that submitted all of a 64 MiB extent before the next one
+would therefore leave the other members idle for most of the request.
 
 ### Threads share queues when a drive has none left
 
