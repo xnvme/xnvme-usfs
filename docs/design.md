@@ -91,8 +91,8 @@ engine that requires `mmap` or the kernel page cache cannot use xnvme usfs.
 Neither engine's file interface has extents, only files and byte offsets;
 extents belong to xnvme usfs. The socket carries a small file service that both
 adapters use. Its operations are hello, open, close, lease, commit, truncate,
-stat, list, mkdir, rmdir, remove, rename and info, and for read leases index,
-watch and release.
+stat, list, mkdir, rmdir, remove, rename, info and modify, and for read leases
+index, watch and release.
 
 The adapter runs inside the engine's process. Through `libxnvme-usfs`, the
 adapter opens and closes files on the socket, leases whole extents (64 MiB
@@ -619,7 +619,7 @@ sector's own file offset into the sector and checks the offset on reads.
 With `XNVME_USFS_TRACE` naming a file, the library appends one line to the file
 for every operation an engine requests, through either adapter: open, read,
 write, an asynchronous read or write submitted, sync, truncate, size, close,
-stat, list, mkdir, rmdir, remove and rename, and the lease and commit
+stat, list, mkdir, rmdir, remove and rename, and the lease, commit and modify
 requests that those operations cause on the socket. A line holds the time,
 the process and thread, the operation, the name, an offset or size, and the
 number of bytes.

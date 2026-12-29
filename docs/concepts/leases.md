@@ -64,6 +64,34 @@ A file has three sizes:
 `xnvme_usfs_stat()` and `xnvme_usfs_list()` return the first size for a file that
 the calling process has open, and the second size for any other file.
 
+## The version of a file
+
+The server keeps a version for each file, which `STAT` returns and
+`xnvme_usfs_stat()` passes on. The version tells a client that keeps data from
+a file whether the file's contents may have changed since.
+
+The server does not see a write, so the client reports it. Before the first
+write after it opened the file, the client sends `MODIFY`, and the server
+gives the file a new version. The client sends no further `MODIFY` until its
+own process has read the version with `xnvme_usfs_stat()`; the next write then
+sends one. A write in flight during that `xnvme_usfs_stat()` can land after a
+read that follows it, so the next `xnvme_usfs_stat()` sends `MODIFY` first.
+When `OPEN` creates or truncates the file, the server gives it a new version
+itself, and the client's first write sends no `MODIFY`.
+
+`TRUNCATE` also gives a new version. When the last handle closes on a file that
+was created, truncated or modified through it, or the owner's connection ends,
+the server gives the file one more version, because another client may have
+read the version while the owner was still writing. A file has one owner at a
+time, so these versions cover every write through `libxnvme-usfs`.
+
+The versions are consecutive numbers from a random number that the server
+draws when it starts. The table does not store them: after a restart of the
+server every file has a new version.
+
+A write fails when its `MODIFY` fails, as it does once the connection to the
+server is lost.
+
 ## Sync and commit
 
 `xnvme_usfs_fsync()` first writes the appends that the file buffers in memory.

@@ -15,7 +15,7 @@
 
 namespace xnvme_usfs {
 
-constexpr uint32_t PROTOCOL_VERSION = 2;
+constexpr uint32_t PROTOCOL_VERSION = 3;
 constexpr uint32_t MAX_FRAME = 64U << 20;
 constexpr uint32_t MAX_LEASE = 4096;
 
@@ -41,6 +41,8 @@ enum class Op : uint8_t {
 	INDEX,
 	WATCH,
 	RELEASE,
+	//! Sent before a write, which the server does not see otherwise: gives the file a new version.
+	MODIFY,
 };
 
 //! How an OPEN request opens a file. The request carries the options as bits, from Encode().
@@ -69,12 +71,16 @@ struct Opened {
 	uint64_t handle;
 	uint64_t size;
 	std::vector<ExtentAddr> extents;
+	//! Whether the open created or truncated the file and so gave it a version already, as MODIFY does.
+	bool modified;
 };
 
 struct Stat {
 	//! Zero when the name does not exist.
 	uint8_t kind;
 	uint64_t size;
+	//! As 'version' of struct xnvme_usfs_stat; 0 where the name is not a file.
+	uint64_t version;
 };
 
 struct Listed {
@@ -160,6 +166,7 @@ public:
 	std::vector<ExtentAddr> Lease(uint64_t handle, uint32_t count);
 	void Commit(uint64_t handle, uint64_t size);
 	void Truncate(uint64_t handle, uint64_t size);
+	void Modify(uint64_t handle);
 	Stat StatName(const std::string &name);
 	Listing List(const std::string &directory, uint64_t offset, uint32_t max);
 	void Mkdir(const std::string &name);

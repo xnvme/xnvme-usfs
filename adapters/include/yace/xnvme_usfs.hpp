@@ -285,6 +285,8 @@ json(std::string &out, const struct ::xnvme_usfs_stat &obj)
 	out += '{';
 	out += "\"size\": ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.size));
+	out += ", \"version\": ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.version));
 	out += ", \"kind\": ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.kind));
 	out += '}';
@@ -296,6 +298,10 @@ yaml(std::string &out, const struct ::xnvme_usfs_stat &obj, int indent)
 	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "size: ";
 	detail::put_uint(out, static_cast<std::uintmax_t>(obj.size));
+	out += '\n';
+	out.append(static_cast<std::size_t>(indent), ' ');
+	out += "version: ";
+	detail::put_uint(out, static_cast<std::uintmax_t>(obj.version));
 	out += '\n';
 	out.append(static_cast<std::size_t>(indent), ' ');
 	out += "kind: ";

@@ -15,10 +15,17 @@
 #include <cstdlib>
 #include <iterator>
 #include <map>
+#include <random>
 
 namespace xnvme_usfs {
 
-Server::Server(std::unique_ptr<Pool> pool_p) : pool(std::move(pool_p)), sb(pool->Super()) {
+static uint64_t RandomU64() {
+	std::random_device device;
+	return std::uniform_int_distribution<uint64_t>()(device);
+}
+
+Server::Server(std::unique_ptr<Pool> pool_p)
+    : pool(std::move(pool_p)), sb(pool->Super()), last_version(RandomU64()) {
 	for (size_t m = 0; m < pool->MemberCount(); m++) {
 		used.emplace_back(pool->ExtentsOn(m), false);
 		free_count.push_back(pool->ExtentsOn(m));
@@ -45,6 +52,7 @@ Server::Server(std::unique_ptr<Pool> pool_p) : pool(std::move(pool_p)), sb(pool-
 		f->size = f->durable = e.size;
 		f->extents = e.extents;
 		f->persistent = true;
+		f->version = NextVersion();
 		files[e.name] = f;
 	}
 }
@@ -182,10 +190,20 @@ void Server::Drop(ServedFile &file, uint64_t keep) {
 	}
 }
 
+uint64_t Server::NextVersion() {
+	// 0 is the version of a name that is not a file
+	if (++last_version == 0) {
+		last_version = 1;
+	}
+	return last_version;
+}
+
 void Server::TruncateFile(ServedFile &file, uint64_t size) {
 	Drop(file, ExtentsFor(size));
 	file.size = size;
 	file.durable = std::min(file.durable, size);
+	file.version = NextVersion();
+	file.modified = true;
 }
 
 void Server::Unlink(const std::shared_ptr<ServedFile> &file) {
@@ -264,6 +282,11 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 		return;
 	}
 	file->owner = -1;
+	// A version read by name while the owner was still writing does not name what the owner left
+	if (file->modified) {
+		file->version = NextVersion();
+		file->modified = false;
+	}
 	// The close of the last handle releases the extents leased past the file's size, and all extents of a removed file.
 	Drop(*file, file->linked ? ExtentsFor(file->size) : 0);
 }
@@ -388,6 +411,8 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 			}
 			file = std::make_shared<ServedFile>();
 			file->name = name;
+			file->version = NextVersion();
+			file->modified = true;
 			files[name] = file;
 			names_version++;
 		} else {
@@ -400,7 +425,8 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		if (opts.truncate) {
 			TruncateFile(*file, 0);
 		}
-		if (it == files.end() || opts.truncate) {
+		bool modified = it == files.end() || opts.truncate;
+		if (modified) {
 			Changed();
 		}
 		file->owner = fd;
@@ -410,6 +436,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		w.U64(handle);
 		w.U64(file->size);
 		w.U64s(file->extents);
+		w.U8(modified);
 		note = Format("open '%s' flags %u -> handle %llu size %llu extents %zu", name.c_str(), Encode(opts),
 		              (unsigned long long)handle, (unsigned long long)file->size, file->extents.size());
 		return;
@@ -473,11 +500,14 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		if (it != files.end()) {
 			w.U8(uint8_t(EntryKind::FILE));
 			w.U64(it->second->size);
+			w.U64(it->second->version);
 		} else if (IsDirectory(name)) {
 			w.U8(uint8_t(EntryKind::DIRECTORY));
 			w.U64(0);
+			w.U64(0);
 		} else {
 			w.U8(0);
+			w.U64(0);
 			w.U64(0);
 		}
 		return;
@@ -679,6 +709,12 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		}
 		read_leases.erase(it);
 		FreeHeld();
+		return;
+	}
+	case Op::MODIFY: {
+		auto file = HandleOf(conn, r.U64());
+		file->version = NextVersion();
+		file->modified = true;
 		return;
 	}
 	}
