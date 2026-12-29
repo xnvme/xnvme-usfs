@@ -44,9 +44,18 @@ struct xnvme_usfs_req;
  * returns it. For any other file, 'size' is the size the server last received for the file, from
  * an xnvme_usfs_fsync(), an xnvme_usfs_ftruncate() or the close of the file's last handle in its
  * session; only xnvme_usfs_fsync() makes that size durable. 'size' is 0 for a directory.
+ *
+ * 'version' tells whether the contents of a file may have changed: where two calls made while the
+ * session has the file open give the same version, reads after the first call returned what reads
+ * after the second return, also where the file was closed in between. The version changes when a
+ * file is created, truncated or written, by any client of the pool, and for every file when the
+ * server restarts; it may also change where the contents did not. A rename keeps it. A file has no
+ * version that another file of the pool had, and the versions have no order. 'version' is 0 where
+ * the name is not a file.
  */
 struct xnvme_usfs_stat {
 	uint64_t size;
+	uint64_t version;
 	uint8_t kind;
 };
 

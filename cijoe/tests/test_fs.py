@@ -550,7 +550,10 @@ def test_cli(cijoe, device, be_opts, cli_args):
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_hold(cijoe, device, be_opts, cli_args):
-    """One client per file: a second cannot open the file a first holds, and can once the first is killed"""
+    """
+    One client per file: a second cannot open the file a first holds, and can once the first is killed. The file's
+    version changes when the client that wrote it is killed, and when the server restarts
+    """
 
     homi_id = _served(cijoe, be_opts)
     env = _serve(cijoe, device, homi_id)
@@ -565,6 +568,12 @@ def test_hold(cijoe, device, be_opts, cli_args):
         )
         assert not err, "the first client did not open the file"
 
+        version = f"{env} xnvme test usfs-hold {POOL} held.txt"
+        err, _ = cijoe.run(
+            f'{version} > {WORK}/v1 && {version} > {WORK}/v2 && cmp {WORK}/v1 {WORK}/v2 && [ "$(cat {WORK}/v1)" -ne 0 ]'
+        )
+        assert not err, "the version of a file nobody wrote changed, or is 0"
+
         _fails(cijoe, f"{hold} second", "is open in another client")
 
         _kill(cijoe, f"{WORK}/hold.pid")
@@ -572,6 +581,20 @@ def test_hold(cijoe, device, be_opts, cli_args):
             f'{env} xnvme usfs cp {POOL} out held.txt {WORK}/held.txt && [ "$(cat {WORK}/held.txt)" = first ]'
         )
         assert not err, "the file did not survive its holder being killed"
+
+        err, _ = cijoe.run(
+            f"{version} > {WORK}/v2 && {version} > {WORK}/v3 && cmp {WORK}/v2 {WORK}/v3 && ! cmp -s {WORK}/v1 {WORK}/v2"
+        )
+        assert not err, "the version did not change once the holder was killed"
+
+        # Twice, since a server that counted from the same number at each start would give the same version again
+        for _ in range(2):
+            _stop(cijoe)
+            _start(cijoe, POOL, _access([device["uri"]], homi_id))
+            err, _ = cijoe.run(
+                f"{version} > {WORK}/v3 && ! cmp -s {WORK}/v2 {WORK}/v3 && mv {WORK}/v3 {WORK}/v2"
+            )
+            assert not err, "the version did not change when the server restarted"
     finally:
         _kill(cijoe, f"{WORK}/hold.pid")
         _stop(cijoe)

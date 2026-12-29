@@ -73,6 +73,8 @@ struct Request {
 	Cache *cache = nullptr;
 	std::vector<Fill> fills;
 	std::vector<Written> written;
+	//! The count of writes in flight of the file a write belongs to, for the write to leave once it completes.
+	std::atomic<uint32_t> *writing = nullptr;
 };
 
 //! Reaps what has completed for 'r' without waiting; returns whether it is done.
@@ -119,6 +121,11 @@ public:
 private:
 	//! Submit without tracing it, for Read and Write, which trace themselves.
 	void Start(Request &r);
+	//! Has the server give the file a new version before a write, unless it has since the last StatOpen. Called under
+	//! 'lock'.
+	void Modify();
+	//! What the server has for the file, with the size in this process; the next write gives the file a new version.
+	xnvme_usfs::Stat StatOpen();
 	//! Leases extents up to 'end', and zeroes the part of the new extents below 'size', which a truncate grew the file
 	//! to: a leased extent holds what an earlier file wrote. Called under 'lock'.
 	void LeaseTo(uint64_t end);
@@ -153,6 +160,12 @@ private:
 	uint64_t size;
 	std::vector<ExtentAddr> extents;
 	bool dirty = false;
+	//! Whether no caller has read the version that the last Modify, or the open, gave the file. Under 'lock'.
+	bool modified;
+	//! Whether writes were in flight at the last StatOpen. They may land after what a caller read next, so the next
+	//! StatOpen gives the file a new version. Under 'lock'.
+	bool raced = false;
+	std::atomic<uint32_t> writing {0};
 	//! DMA memory of one command's size holding the file from 'stage_at', the start of the block holding the end,
 	//! for 'stage_fill' bytes: that block as on the drive, then appends past 'size' not written yet. Appends stay there
 	//! unless XNVME_USFS_APPEND_BUFFER is 0, and are lost when the process exits before writing them. Zero past
@@ -176,6 +189,8 @@ public:
 	//! The File open in this session under 'name', or null. Its size is the size in this process; the server has a
 	//! size only as of the last commit, truncate or close.
 	std::shared_ptr<File> Find(const std::string &name);
+	//! What the pool has under 'name'; the size of a file open in this session is the size in this process.
+	xnvme_usfs::Stat StatName(const std::string &name);
 	//! Removes 'name' from the session's open files, after a removal done through the client. A File still open under
 	//! a name removed, or renamed onto, stays usable through its handles and is no longer found by name.
 	void Forget(const std::string &name);

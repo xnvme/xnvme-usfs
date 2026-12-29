@@ -5,9 +5,10 @@
 //
 // The C interface of xnvme usfs, from C: files opened, written, read back, truncated and synced on a
 // pool 'xnvme usfs serve' serves, requests submitted and polled, names made, listed, renamed and
-// removed, also while open, and errors returned as negative errno with a message. Run beside the
-// server, with XNVME_USFS_SOCKET_DIR and XNVME_USFS_HOMI_ID set, and with XNVME_USFS_APPEND_BUFFER unset
-// and set to 0, to cover appends held in memory and appends written at once.
+// removed, also while open, versions that change with a file's contents, and errors returned as
+// negative errno with a message. Run beside the server, with XNVME_USFS_SOCKET_DIR and
+// XNVME_USFS_HOMI_ID set, and with XNVME_USFS_APPEND_BUFFER unset and set to 0, to cover appends held
+// in memory and appends written at once.
 //
 // Beside a server with a cache, as adapters/test/with-xnvme-usfs.sh starts one with XNVME_USFS_CACHE_SIZE set,
 // the reads also go through the pool's cache.
@@ -109,6 +110,19 @@ reads_zeros(struct xnvme_usfs_file *f, uint64_t offset, size_t n)
 	free(buf);
 
 	return zeros;
+}
+
+/**
+ * The version of the file 'name', or 0 where the call fails or there is no such file
+ */
+static uint64_t
+version_of(struct xnvme_usfs_session *s, const char *name)
+{
+	struct xnvme_usfs_stat st = {0};
+
+	CHECK(xnvme_usfs_stat(s, name, &st) == 0);
+
+	return st.version;
 }
 
 static pthread_key_t g_exit_key;
@@ -823,6 +837,98 @@ main(int argc, char **argv)
 		CHECK(found && xnvme_usfs_pread(found, got, 8, 0) == 3 &&
 		      memcmp(got, "bbB", 3) == 0);
 		CHECK(found && xnvme_usfs_close(found) == 0);
+	}
+
+	// The version of a file: the same while nothing writes, another after every way to change the
+	// contents, by this client or another, and never one that a file had before
+	{
+		const char *name = "capi-version/a", *other = "capi-version/b";
+		struct xnvme_usfs_session *t = NULL;
+		struct xnvme_usfs_file *v = NULL, *w = NULL;
+		struct xnvme_usfs_req *r = NULL;
+		size_t n = 8 * MIB;
+		unsigned char *buf = malloc(n);
+		uint64_t seen, now;
+
+		memset(buf, 0x11, n);
+		CHECK(xnvme_usfs_connect(argv[1], dir, NULL, homi ? (uint32_t)strtoul(homi, NULL, 10) : 0, &t) == 0);
+		CHECK(xnvme_usfs_mkdir(s, "capi-version") == 0);
+		CHECK(version_of(s, "capi-version") == 0 && version_of(s, name) == 0);
+		CHECK(xnvme_usfs_open(s, name, &REPLACE, &w) == 0);
+		CHECK(w && xnvme_usfs_pwrite(w, buf, n, 0) == (ssize_t)n);
+		CHECK(w && xnvme_usfs_fsync(w) == 0);
+		CHECK(w && xnvme_usfs_close(w) == 0);
+
+		// Opened, read, synced and closed without a write, by either client
+		seen = version_of(s, name);
+		CHECK(seen != 0);
+		CHECK(xnvme_usfs_open(s, name, NULL, &v) == 0);
+		CHECK(version_of(s, name) == seen);
+		CHECK(v && xnvme_usfs_pread(v, buf, 4096, 0) == 4096);
+		CHECK(v && xnvme_usfs_fsync(v) == 0);
+		CHECK(version_of(s, name) == seen && version_of(t, name) == seen);
+		CHECK(v && xnvme_usfs_close(v) == 0);
+		CHECK(xnvme_usfs_open(t, name, NULL, &w) == 0);
+		CHECK(version_of(t, name) == seen);
+
+		// Overwritten in place by another client, which closes without a sync: the server receives
+		// no size and no extents that differ
+		CHECK(w && xnvme_usfs_pwrite(w, "x", 1, 5) == 1);
+		now = version_of(s, name);
+		CHECK(now != seen);
+		seen = now;
+		CHECK(w && xnvme_usfs_pwrite(w, "y", 1, 5) == 1);
+		CHECK(w && xnvme_usfs_close(w) == 0);
+		now = version_of(s, name);
+		CHECK(now != seen);
+		seen = now;
+
+		// Written in this session, each write after the version was read
+		CHECK(xnvme_usfs_open(s, name, NULL, &v) == 0);
+		CHECK(version_of(s, name) == seen);
+		for (int i = 0; i < 3; i++) {
+			// In place, across the end, and an append held in memory
+			CHECK(v && xnvme_usfs_pwrite(v, "abcd", 4, i == 0 ? 0 : n - 2 + (i == 2) * 4) == 4);
+			now = version_of(s, name);
+			CHECK(now != seen && version_of(s, name) == now);
+			seen = now;
+		}
+
+		// A write in flight while the version is read may land after a read that follows
+		CHECK(xnvme_usfs_req_new(&r) == 0);
+		CHECK(v && r && xnvme_usfs_submit(v, r, 1, buf, n / 2, 0) == 0);
+		seen = version_of(s, name);
+		CHECK(r && xnvme_usfs_wait(r) == (ssize_t)(n / 2));
+		now = version_of(s, name);
+		CHECK(now != seen && version_of(s, name) == now);
+		seen = now;
+		xnvme_usfs_req_free(r);
+
+		// Truncated, to a smaller and to a larger size
+		CHECK(v && xnvme_usfs_ftruncate(v, 4096) == 0);
+		now = version_of(s, name);
+		CHECK(now != seen);
+		seen = now;
+		CHECK(v && xnvme_usfs_ftruncate(v, 8192) == 0);
+		CHECK(version_of(s, name) != seen);
+		CHECK(v && xnvme_usfs_close(v) == 0);
+
+		// Renamed, the file keeps its version; a new file under the old name has another
+		seen = version_of(s, name);
+		CHECK(xnvme_usfs_rename(s, name, other) == 0);
+		CHECK(version_of(s, name) == 0 && version_of(s, other) == seen);
+		CHECK(xnvme_usfs_open(s, name, &CREATE, &v) == 0);
+		CHECK(v && xnvme_usfs_close(v) == 0);
+		CHECK(version_of(s, name) != 0 && version_of(s, name) != seen);
+		// Truncated by its open
+		seen = version_of(s, other);
+		CHECK(xnvme_usfs_open(t, other, &REPLACE, &w) == 0);
+		CHECK(w && xnvme_usfs_close(w) == 0);
+		CHECK(version_of(s, other) != seen);
+
+		CHECK(xnvme_usfs_rmdir(s, "capi-version") == 0);
+		xnvme_usfs_disconnect(t);
+		free(buf);
 	}
 
 	// The pool's cache, where the server has one: a second small read of a range comes from the cache, a read of

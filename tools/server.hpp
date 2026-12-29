@@ -23,6 +23,10 @@ struct ServedFile {
 	//! 'size' is the size the owner last reported. 'durable' is the size of the last commit, which WriteTable writes.
 	uint64_t size = 0;
 	uint64_t durable = 0;
+	//! From NextVersion, whenever the contents changed or may have.
+	uint64_t version = 0;
+	//! Whether the owner may have written since it opened the file, so that the last close gives a new version.
+	bool modified = false;
 	std::vector<ExtentAddr> extents;
 	//! WriteTable writes the file's entry only when set. A commit or a rename sets it; FinishUnlink clears it.
 	bool persistent = false;
@@ -93,6 +97,8 @@ private:
 	//! WriteTable releases after the next table write; any other extent is released at once.
 	void Drop(ServedFile &file, uint64_t keep);
 	void TruncateFile(ServedFile &file, uint64_t size);
+	//! A version no file of the pool has had.
+	uint64_t NextVersion();
 	//! Removes the file from 'files'. FinishUnlink, called once a table without the file is on the drive, releases
 	//! the file's extents, or leaves them to the close of the file's last handle.
 	void Unlink(const std::shared_ptr<ServedFile> &file);
@@ -110,6 +116,9 @@ private:
 	std::unique_ptr<Pool> pool;
 	Superblock sb;
 	uint64_t generation = 0;
+	//! The last version given to a file. Starts at random, since the table does not store versions: one from before a
+	//! restart of the server then matches no file.
+	uint64_t last_version;
 	std::map<std::string, std::shared_ptr<ServedFile>> files;
 	std::set<std::string> dirs;
 	std::vector<std::vector<bool>> used;

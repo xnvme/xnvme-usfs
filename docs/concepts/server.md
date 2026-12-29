@@ -78,13 +78,13 @@ The first request on a connection must be `HELLO`; any other request before
 
 | Code | Operation | Arguments | Results |
 |--|--|--|--|
-| 1 | `HELLO` | protocol version (32 bits, 2), pool name | extent size, data offset, member names (a 32-bit count and a string each), the bytes of the cache's pages (0 for none) |
-| 2 | `OPEN` | name, flags (32 bits: 1 create, 2 truncate, 4 exclusive) | handle, size, extents |
+| 1 | `HELLO` | protocol version (32 bits, 3), pool name | extent size, data offset, member names (a 32-bit count and a string each), the bytes of the cache's pages (0 for none) |
+| 2 | `OPEN` | name, flags (32 bits: 1 create, 2 truncate, 4 exclusive) | handle, size, extents, modified (8 bits: 1 when the request created or truncated the file) |
 | 3 | `CLOSE` | handle, size | none |
 | 4 | `LEASE` | handle, count (32 bits, 1 to 4096) | the new extents |
 | 5 | `COMMIT` | handle, size | none |
 | 6 | `TRUNCATE` | handle, size | none |
-| 7 | `STAT` | name | kind (8 bits: 0 none, 1 file, 2 directory), size |
+| 7 | `STAT` | name | kind (8 bits: 0 none, 1 file, 2 directory), size, version of the contents |
 | 8 | `LIST` | directory, offset, maximum count (32 bits) | version of the names, entries remaining after these, entries (a 32-bit count, then name, kind and size each) |
 | 9 | `MKDIR` | name | none |
 | 10 | `RMDIR` | name | none |
@@ -94,6 +94,7 @@ The first request on a connection must be `HELLO`; any other request before
 | 14 | `INDEX` | none | lease, version, extent size, data offset, members (a 32-bit count, then name, md chunk size, and a 32-bit count of drives with a name and a start each), directories (a 32-bit count and a string each), files (a 32-bit count, then name, size and extents each) |
 | 15 | `WATCH` | lease | the version that made the index stale |
 | 16 | `RELEASE` | lease | none |
+| 17 | `MODIFY` | handle | none |
 
 Fields without a stated width are 64 bits. Handles, sizes and offsets are
 64-bit integers; extents are 64-bit [addresses](extents.md#extent-addresses).
@@ -118,7 +119,7 @@ the files never committed. The generation is the generation of the last table
 written.
 
 [Leases and commits](leases.md) describes what `OPEN`, `LEASE`, `COMMIT`,
-`TRUNCATE`, `CLOSE`, `REMOVE`, `RENAME`, `MKDIR`, `RMDIR` and the read leases
+`TRUNCATE`, `CLOSE`, `MODIFY`, `REMOVE`, `RENAME`, `MKDIR`, `RMDIR` and the read leases
 `INDEX`, `WATCH` and `RELEASE` do, and the errors they fail with.
 
 ## Deferred answers to WATCH

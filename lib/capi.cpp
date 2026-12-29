@@ -161,13 +161,10 @@ int xnvme_usfs_stat(struct xnvme_usfs_session *s, const char *name, struct xnvme
 	return Guard([&]() -> int {
 		Given(name, "xnvme_usfs_stat", "name");
 		Given(st, "xnvme_usfs_stat", "st");
-		auto found = s->session->client.StatName(name);
+		auto found = s->session->StatName(name);
 		st->kind = found.kind;
 		st->size = found.size;
-		// The server has the size it last received for the file; a file open in this session may be longer
-		if (auto file = s->session->Find(name)) {
-			st->size = file->Size();
-		}
+		st->version = found.version;
 		return 0;
 	});
 }

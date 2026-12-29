@@ -240,6 +240,7 @@ Opened Client::Open(const std::string &name, const OpenOptions &opts) {
 	o.handle = r.U64();
 	o.size = r.U64();
 	o.extents = r.U64s();
+	o.modified = r.U8() != 0;
 	return o;
 }
 
@@ -275,6 +276,13 @@ void Client::Truncate(uint64_t handle, uint64_t size) {
 	Call(w.buf);
 }
 
+void Client::Modify(uint64_t handle) {
+	XNVME_USFS_TRACE("modify", "", handle);
+	auto w = Request(Op::MODIFY);
+	w.U64(handle);
+	Call(w.buf);
+}
+
 Stat Client::StatName(const std::string &name) {
 	XNVME_USFS_TRACE("stat", name);
 	auto w = Request(Op::STAT);
@@ -284,6 +292,7 @@ Stat Client::StatName(const std::string &name) {
 	Stat s;
 	s.kind = r.U8();
 	s.size = r.U64();
+	s.version = r.U64();
 	return s;
 }
 

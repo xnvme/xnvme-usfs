@@ -126,13 +126,16 @@ The length is in bytes and does not count the terminating NUL.
 ```c
 struct xnvme_usfs_stat {
 	uint64_t size;
+	uint64_t version;
 	uint8_t kind;
 };
 ```
 
 `xnvme_usfs_stat()` fills this struct. `kind` is `XNVME_USFS_KIND_FILE`,
 `XNVME_USFS_KIND_DIRECTORY` or 0. `size` is the size of a file in bytes, and 0
-for a directory.
+for a directory. `version` changes when the contents of a file change, as
+[`xnvme_usfs_stat()`](#xnvme_usfs_stat) describes, and is 0 for a name that is
+not a file.
 
 ```c
 struct xnvme_usfs_info {
@@ -318,6 +321,24 @@ is the size of the file in the session. Otherwise `st->size` is the size that
 the server recorded last, which is the size at the file's creation, at an
 open with `truncate`, or at the file's last commit, truncate or
 close.
+
+`st->version` lets a caller keep what it read from a file, or computed from
+it, and later find out whether the file still has the same contents. The
+caller opens the file, calls `xnvme_usfs_stat()`, reads, and stores the version
+with the result. To use the result again, the caller opens the file, calls
+`xnvme_usfs_stat()`, and compares the versions. When they are equal, the
+contents are the same. When they differ, the contents may have changed.
+
+The version changes when a client creates, truncates or writes the file, and
+again when a client that did so closes it. The version of every file changes
+when the server restarts. A rename keeps the version. No two files of a pool
+have had the same version, so a file that is removed and created again has a
+new one. The versions have no order.
+
+Another client can write the file while the session `s` does not have it open,
+so a version that the caller reads before it opens the file does not describe
+what the caller then reads. A program that writes to the drives without
+`libxnvme-usfs` does not change the version.
 
 ### xnvme_usfs_list()
 

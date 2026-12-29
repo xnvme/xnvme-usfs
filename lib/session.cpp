@@ -20,7 +20,7 @@ namespace xnvme_usfs {
 
 File::File(std::shared_ptr<Session> session_p, std::string name_p, Opened opened)
     : session(std::move(session_p)), handle(opened.handle), name(std::move(name_p)), size(opened.size),
-      extents(std::move(opened.extents)) {
+      extents(std::move(opened.extents)), modified(opened.modified) {
 }
 
 File::~File() {
@@ -87,6 +87,10 @@ static void RequestDone(Completion *c, void *arg) {
 		r->fills.clear();
 		r->written.clear();
 	}
+	if (r->writing) {
+		(*r->writing)--;
+		r->writing = nullptr;
+	}
 	r->status = c->status;
 	r->done = true;
 }
@@ -104,6 +108,7 @@ void File::Start(Request &r) {
 	r.cache = session->cache.get();
 	r.fills.clear();
 	r.written.clear();
+	r.writing = nullptr;
 	r.completion = Completion();
 	r.completion.done = RequestDone;
 	r.completion.arg = &r;
@@ -114,6 +119,11 @@ void File::Start(Request &r) {
 		{
 			std::lock_guard<std::mutex> guard(lock);
 			uint64_t bs = session->block_size;
+			if (r.op == Io::WRITE && !r.direct) {
+				Modify();
+				writing++;
+				r.writing = &writing;
+			}
 			if (r.direct) {
 				// The block holding the end lies on the drive whole unless appends to it wait in the stage
 				uint64_t end = Pending() ? size / bs * bs : (size + bs - 1) / bs * bs;
@@ -273,6 +283,26 @@ void File::ReadCached(Request &r, const Piece &p, uint8_t *out, bool fill) {
 	r.fills.push_back(std::move(f));
 	auto &added = r.fills.back();
 	m.BeginRead(added.pages, added.nbytes, added.offset, &r.completion);
+}
+
+void File::Modify() {
+	if (!modified) {
+		session->client.Modify(handle);
+		modified = true;
+	}
+}
+
+Stat File::StatOpen() {
+	std::lock_guard<std::mutex> guard(lock);
+	if (raced) {
+		session->client.Modify(handle);
+	}
+	// Counted before the caller can read the file, so a write that lands later is not missed
+	raced = writing > 0;
+	modified = false;
+	auto st = session->client.StatName(name);
+	st.size = size + Pending();
+	return st;
 }
 
 void File::LeaseTo(uint64_t end) {
@@ -643,6 +673,14 @@ std::shared_ptr<File> Session::Find(const std::string &name) {
 	std::lock_guard<std::mutex> guard(files_lock);
 	auto it = files.find(name);
 	return it == files.end() ? nullptr : it->second.lock();
+}
+
+Stat Session::StatName(const std::string &name) {
+	// Held over the request, so that no other thread opens the file and writes to it in between
+	std::lock_guard<std::mutex> guard(files_lock);
+	auto it = files.find(name);
+	auto file = it == files.end() ? nullptr : it->second.lock();
+	return file ? file->StatOpen() : client.StatName(name);
 }
 
 void Session::Forget(const std::string &name) {
