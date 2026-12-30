@@ -4,7 +4,9 @@
 //
 // ReadAsync with the request on a stack frame that is gone, and overwritten, before Poll calls back, as RocksDB's
 // prefetch buffer starts its reads. The file system must call back with what it kept of the request. Takes the file
-// system by TEST_FS_URI, as RocksDB's own tests do.
+// system by TEST_FS_URI, as RocksDB's own tests do. Checks also that a directory that holds a file is not deleted, and
+// that a file's modification time, which the pool does not keep, is reported as now; and that after the connection to
+// the server closed, the file system fails while a LOCK file is held and works again once it is released.
 
 #include "rocksdb/convenience.h"
 #include "rocksdb/env.h"
@@ -14,8 +16,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <vector>
 
 using namespace ROCKSDB_NAMESPACE;
@@ -56,6 +61,18 @@ __attribute__((noinline)) static IOStatus Start(FSRandomAccessFile &file, char *
 __attribute__((noinline)) static void Clobber() {
 	volatile char junk[16 << 10];
 	memset(const_cast<char *>(junk), 0xA5, sizeof(junk));
+}
+
+//! Shuts down this process's connections to UNIX sockets, as the exit of the pool's server does.
+static void Disconnect() {
+	for (int fd = 0; fd < 1024; fd++) {
+		sockaddr_un peer = {};
+		socklen_t len = sizeof(peer);
+		if (getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &len) == 0 && peer.sun_family == AF_UNIX &&
+		    strstr(peer.sun_path, "/ci.sock")) {
+			shutdown(fd, SHUT_RDWR);
+		}
+	}
 }
 
 static int Fail(const char *what) {
@@ -120,7 +137,42 @@ int main() {
 			return Fail("the callback's result does not hold the file's bytes");
 		}
 	}
+	uint64_t mtime = 0;
+	auto before = uint64_t(time(nullptr));
+	if (!fs->GetFileModificationTime(name, IOOptions(), &mtime, nullptr).ok() || mtime < before) {
+		return Fail("a file's modification time is not now");
+	}
+	if (!fs->GetFileModificationTime(dir + "/none", IOOptions(), &mtime, nullptr).IsPathNotFound()) {
+		return Fail("a file that does not exist has a modification time");
+	}
+	if (fs->DeleteDir(dir, IOOptions(), nullptr).ok() || !fs->FileExists(name, IOOptions(), nullptr).ok()) {
+		return Fail("a directory that holds a file was deleted");
+	}
 	fs->DeleteFile(name, IOOptions(), nullptr);
+	if (!fs->DeleteDir(dir, IOOptions(), nullptr).ok()) {
+		return Fail("an empty directory was not deleted");
+	}
+
+	r.reset();
+	std::string lock_name = dir + "/LOCK";
+	FileLock *lock = nullptr;
+	if (!fs->CreateDirIfMissing(dir, IOOptions(), nullptr).ok() ||
+	    !fs->LockFile(lock_name, IOOptions(), &lock, nullptr).ok()) {
+		return Fail("could not lock a file");
+	}
+	Disconnect();
+	// The first call notes that the session failed, so the second would get a new one
+	for (int i = 0; i < 2; i++) {
+		if (fs->FileExists(lock_name, IOOptions(), nullptr).ok()) {
+			return Fail("a call succeeded in a new session while a lock of the failed one is held");
+		}
+	}
+	fs->UnlockFile(lock, IOOptions(), nullptr);
+	if (!fs->LockFile(lock_name, IOOptions(), &lock, nullptr).ok()) {
+		return Fail("could not lock the file in a new session");
+	}
+	fs->UnlockFile(lock, IOOptions(), nullptr);
+	fs->DeleteFile(lock_name, IOOptions(), nullptr);
 	fs->DeleteDir(dir, IOOptions(), nullptr);
 	printf("async_read_test: ok\n");
 	return 0;
