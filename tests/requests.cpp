@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // Requests that 'xnvme usfs serve' fails, and what they leave: a client that sends part of a request delays no other, a
-// file is no directory, a size has a limit, blocks that a client leased into a hole and did not commit go with it, the blocks of a truncated file
-// can be leased at once, and when the table has no room for another name, the files committed before can still be committed and removed. The file "spare" is
-// left with a size of one block and a byte, for which the table is to have two of the eight blocks leased. Run beside the
-// server of an empty pool with XNVME_USFS_SOCKET_DIR set. VIEW is where the server has its view, if it has one: a file
-// open there has its new size at once when another is renamed onto it and when a client opens it with truncate.
+// file is no directory, a size has a limit, files that grow in turns have few extents, blocks that a client leased into
+// a hole and did not commit go with it, the blocks of a truncated file can be leased at once, and when the table has no
+// room for another name, the files committed before can still be committed and removed. The file "spare" is left with a
+// size of one block and a byte, for which the table is to have two of the eight blocks leased. Run beside the server of
+// an empty pool with XNVME_USFS_SOCKET_DIR set. VIEW is where the server has its view, if it has one: a file open there
+// has its new size at once when another is renamed onto it and when a client opens it with truncate.
 //
 //   xnvme-test-usfs-requests POOL [VIEW]
 
@@ -137,6 +138,8 @@ static void Uncommitted(Client &c, const std::string &socket_path, const std::st
 		Client exits(socket_path, pool);
 		auto o = exits.Open("hole", OpenOptions{true, false, false});
 		exits.Lease(o.handle, 1);
+		// Gives back what it did not ask for, as the library does before it makes a file larger
+		exits.Truncate(o.handle, es);
 		exits.Truncate(o.handle, 4 * es);
 		exits.Commit(o.handle, 4 * es);
 		exits.Lease(o.handle, 2);
@@ -166,6 +169,72 @@ static void Uncommitted(Client &c, const std::string &socket_path, const std::st
 	CHECK(Blocks(o.extents) == 3);
 	c.Close(o.handle, o.size);
 	c.Remove("hole");
+	CHECK(FreeBlocks(c) == before);
+}
+
+static void Growing(Client &c) {
+	auto before = FreeBlocks(c);
+	constexpr uint64_t N = 256;
+	uint64_t es = c.Pool().block_size;
+	std::vector<Opened> files;
+	for (auto name : {"grows", "too"}) {
+		files.push_back(c.Open(name, OpenOptions{true, false, false}));
+	}
+	// Each asks for a block when it has filled those it has
+	for (uint64_t n = 1; n <= N; n++) {
+		for (auto &o : files) {
+			uint64_t have = Blocks(o.extents);
+			if (have >= n) {
+				continue;
+			}
+			uint64_t most = 1 + std::min((uint64_t(64) << 20) / es, (FreeBlocks(c) - 1) / 16);
+			for (auto &range : c.Lease(o.handle, 1)) {
+				Append(o.extents, range);
+			}
+			CHECK(Blocks(o.extents) > have && Blocks(o.extents) - have <= most);
+			CHECK(have || Blocks(o.extents) == most);
+		}
+	}
+	for (auto &o : files) {
+		CHECK(Blocks(o.extents) > N / 2 && o.extents.size() <= 3);
+		c.Close(o.handle, N * es);
+	}
+	// What was not used is free once the file is closed
+	CHECK(FreeBlocks(c) == before - 2 * N);
+	auto o = c.Open("grows", {});
+	CHECK(Blocks(o.extents) == N);
+	// No more than asked for into a hole
+	c.Truncate(o.handle, 2 * N * es);
+	uint64_t got = 0;
+	for (auto &range : c.Lease(o.handle, 1)) {
+		got += range.count;
+	}
+	CHECK(got == 1);
+	c.Close(o.handle, 0);
+	c.Remove("grows");
+	c.Remove("too");
+	CHECK(FreeBlocks(c) == before);
+}
+
+//! What is reserved for an open file counts as free, and another file gets it when nothing else is left.
+static void Reserved(Client &c) {
+	auto before = FreeBlocks(c);
+	auto o = c.Open("reserves", OpenOptions{true, false, false});
+	auto all = c.Open("all", OpenOptions{true, false, false});
+	uint64_t got = 0;
+	for (auto &range : c.Lease(o.handle, 1)) {
+		got += range.count;
+	}
+	CHECK(FreeBlocks(c) == before - got);
+	CHECK(got <= 1 + (uint64_t(64) << 20) / c.Pool().block_size);
+	CHECK(Code([&] { c.Lease(all.handle, before - got); }) == 0);
+	CHECK(FreeBlocks(c) == 0);
+	CHECK(Code([&] { c.Lease(o.handle, 1); }) == ENOSPC);
+	c.Close(all.handle, 0);
+	CHECK(Code([&] { c.Lease(o.handle, 1); }) == 0);
+	c.Close(o.handle, 0);
+	c.Remove("reserves");
+	c.Remove("all");
 	CHECK(FreeBlocks(c) == before);
 }
 
@@ -267,6 +336,8 @@ int main(int argc, char **argv) {
 		Names(c);
 		Sizes(c);
 		Uncommitted(c, socket, argv[1]);
+		Growing(c);
+		Reserved(c);
 		Truncated(c);
 		FullTable(c);
 		Spare(c);

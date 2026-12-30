@@ -39,9 +39,10 @@ they set `truncate`.
 A write that ends past the last extent of the file sends the request `LEASE`
 with the number of missing blocks, and adds the ranges in the answer to its copy
 of the extents. The server allocates the blocks as
-[Extents and striping](extents.md) describes and adds them to its own copy. The
-blocks still hold the data of an earlier file; the library clears the parts of
-them that become part of the file without being written. The blocks belong to
+[Extents and striping](extents.md) describes, up to 64 MiB more than asked for
+when the file grows, and adds them to its own copy. The blocks still hold the data of an
+earlier file; the library clears the parts of them that become part of the file
+without being written. The blocks belong to
 the file until a truncate, a close or a removal removes them. A lease does not
 expire.
 
@@ -164,8 +165,8 @@ not write the table when it stops.
 
 `xnvme_usfs_ftruncate()` first writes the appends that the file buffers in
 memory. When the new size is larger than the old size,
-`xnvme_usfs_ftruncate()` writes zeros from the old size to the new size, as
-far as the file's blocks reach. When the new size is smaller, it writes
+`xnvme_usfs_ftruncate()` gives back the blocks past the old size and writes
+zeros from the old size to the end of the block that holds it. When the new size is smaller, it writes
 nothing: a later write past the new end writes zeros between the end and the
 range written. `xnvme_usfs_ftruncate()` then sends `TRUNCATE` and removes the
 blocks past the new size from the client's map.
@@ -253,7 +254,8 @@ calculates where a block is from the numbers of blocks of the members, as
 
 While the reader holds the lease, the server allocates no block that the
 index may contain to another file. A block that the server removes from a
-file while any read lease is held stays allocated. The server frees the block
+file while any read lease is held stays allocated, unless no index named the
+block. The server frees the block
 at a `RELEASE` or at the end of a connection, once no remaining lease was
 taken at the index version at which the block was removed, or at an earlier
 version.

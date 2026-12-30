@@ -93,27 +93,77 @@ bool Server::IsDirectory(const std::string &name) const {
 	return d != dirs.end() && d->compare(0, prefix.size(), prefix) == 0;
 }
 
+static constexpr uint64_t RESERVATION = uint64_t(1) << 30;
+//! At 10 GB/s, a growing file then asks for blocks about 150 times a second.
+static constexpr uint64_t GRANT = uint64_t(64) << 20;
+
+uint64_t Server::FreeBlocks() const {
+	uint64_t n = space.Total();
+	for (auto &kv : reservations) {
+		n += kv.second.count;
+	}
+	return n;
+}
+
+void Server::Unreserve(const ServedFile &file) {
+	auto it = reservations.find(&file);
+	if (it != reservations.end()) {
+		space.Add(it->second);
+		reservations.erase(it);
+	}
+}
+
 std::vector<Range> Server::Allocate(const ServedFile &file, uint64_t count) {
-	if (count > space.Total() && !pending_free.empty()) {
+	if (count > FreeBlocks() && !pending_free.empty()) {
 		// The table on the drive still names these blocks, of files truncated since
 		WriteTable();
 	}
-	if (count > space.Total()) {
+	uint64_t free = FreeBlocks();
+	if (count > free) {
 		Fail(ENOSPC, "xnvme usfs: pool '%s' has %llu free blocks, %llu asked for", sb.pool_name.c_str(),
-		     (unsigned long long)space.Total(), (unsigned long long)count);
+		     (unsigned long long)free, (unsigned long long)count);
+	}
+	uint64_t share = (free - count) / 16;
+	uint64_t grant = std::min(GRANT / sb.block_size, share);
+	if (Blocks(file.extents) < BlocksFor(file.size)) {
+		grant = 0;
 	}
 	std::vector<Range> got;
-	if (!file.extents.empty()) {
-		uint64_t after = file.extents.back().physical + file.extents.back().count;
-		uint64_t n = space.TakeAt(after, count);
-		if (n) {
-			got.push_back({after, n});
-			count -= n;
+	auto it = reservations.find(&file);
+	if (it != reservations.end()) {
+		auto &left = it->second;
+		uint64_t n = std::min(left.count, count + grant);
+		got.push_back({left.first, n});
+		count -= std::min(count, n);
+		left = {left.first + n, left.count - n};
+		if (!left.count) {
+			reservations.erase(it);
 		}
 	}
+	if (count > space.Total()) {
+		for (auto &kv : reservations) {
+			space.Add(kv.second);
+		}
+		reservations.clear();
+	}
 	while (count) {
-		got.push_back(space.Take(count));
-		count -= got.back().count;
+		uint64_t most = count + grant;
+		uint64_t want = most + std::min(RESERVATION / sb.block_size, share);
+		Range range {0, 0};
+		if (!got.empty() || !file.extents.empty()) {
+			range.first = got.empty() ? file.extents.back().physical + file.extents.back().count
+			                          : got.back().first + got.back().count;
+			range.count = space.TakeAt(range.first, want);
+		}
+		if (!range.count) {
+			range = space.Take(want);
+		}
+		uint64_t n = std::min(range.count, most);
+		if (range.count > n) {
+			reservations[&file] = {range.first + n, range.count - n};
+		}
+		got.push_back({range.first, n});
+		count -= std::min(count, n);
 	}
 	return got;
 }
@@ -163,12 +213,19 @@ std::vector<std::pair<int, std::vector<uint8_t>>> Server::TakeReplies() {
 }
 
 void Server::Drop(ServedFile &file, uint64_t keep) {
+	if (keep < Blocks(file.extents)) {
+		Unreserve(file);
+	}
+	for (auto &range : Cut(file.extents, std::max({keep, file.stored, file.indexed}))) {
+		space.Add(range);
+	}
 	for (auto &range : Cut(file.extents, std::max(keep, file.stored))) {
 		Release(range);
 	}
 	auto named = Cut(file.extents, keep);
 	pending_free.insert(pending_free.end(), named.begin(), named.end());
 	file.stored = std::min(file.stored, keep);
+	file.indexed = std::min(file.indexed, keep);
 }
 
 uint64_t Server::NextVersion() {
@@ -314,6 +371,7 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 	// An owner that exited without a commit or a close may not have zeroed all it leased.
 	Drop(*file, file->linked ? std::min(BlocksFor(file->size), file->unsettled) : 0);
 	file->unsettled = UINT64_MAX;
+	Unreserve(*file);
 }
 
 void Server::EnableCache(uint64_t nbytes, uint64_t fill_max) {
@@ -701,6 +759,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		for (auto &area : space.Areas()) {
 			geometry.Count({area.first, area.second}, free_blocks);
 		}
+		for (auto &kv : reservations) {
+			geometry.Count(kv.second, free_blocks);
+		}
 		w.U32(uint32_t(members.size()));
 		for (size_t m = 0; m < members.size(); m++) {
 			w.Str(members[m].path);
@@ -739,7 +800,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 			auto &f = *kv.second;
 			w.Str(f.name);
 			w.U64(f.size);
-			Put(w, f.Settled(BlocksFor(f.size)));
+			auto named = f.Settled(BlocksFor(f.size));
+			f.indexed = std::max(f.indexed, Blocks(named));
+			Put(w, named);
 		}
 		note = Format("index -> lease %llu version %llu files %zu", (unsigned long long)lease,
 		              (unsigned long long)index_version, files.size());
