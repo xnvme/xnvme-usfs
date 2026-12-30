@@ -58,14 +58,14 @@ The table is stored only in the table slots of member 0. The other members
 reserve the same space and do not use it, so the data area starts at the same
 offset on every member. [Leases and commits](leases.md) describes the table.
 
-`mkfs` computes the geometry. `slot_size` is 1 MiB plus 8 bytes for each
-extent of the pool, rounded up to a multiple of 4 KiB. For this computation,
-the number of extents of the pool is the size of the smallest member divided
-by `extent_size`, rounded down, times the number of members. `data_offset` is
-4 KiB plus two slots, rounded up to a multiple of 1 MiB. A member holds
-`(size - data_offset) / extent_size` extents, rounded down, where `size` is
-the member's size in bytes. `mkfs` fails with `EINVAL` when the smallest
-member is smaller than `data_offset` plus one extent.
+`mkfs` computes the geometry. `slot_size` is 1 MiB plus 8 bytes for each extent
+of the pool, rounded up to a multiple of 4 KiB. For this computation, the
+number of extents of the pool is the sum over the members of the member's size
+divided by `extent_size`, rounded down. `data_offset` is 4 KiB plus two slots,
+rounded up to a multiple of 1 MiB. A member holds `(size - data_offset) /
+extent_size` extents, rounded down, where `size` is the member's size in bytes.
+`mkfs` fails with `EINVAL` when the smallest member is smaller than
+`data_offset` plus one extent.
 
 ## The superblock
 

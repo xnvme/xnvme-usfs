@@ -22,13 +22,14 @@ library ufuse. meson fetches ufuse v0.4.0 through the wrap file
 requests of clients, and the clients' requests wait while the server performs
 a read for the view. ufuse limits one read from the kernel to 128 KiB.
 
-The server mounts the view with `mount(2)`, which requires `CAP_SYS_ADMIN`.
-The file system type is `fuse.xnvme-usfs`, the source is the pool's name, the
-mount is read-only, and the mount options are `allow_other` and
-`default_permissions`. Before the server mounts the view, it unmounts any file
-system mounted at the directory, which removes a view that remains from a
-server that exited without unmounting it. When the kernel's FUSE protocol is
-older than 7.39, the server closes the view.
+The server mounts the view with `mount(2)`, which requires `CAP_SYS_ADMIN`. The
+file system type is `fuse.xnvme-usfs`, the source is the pool's name, the mount
+is read-only, and the mount options are `allow_other` and
+`default_permissions`. Before the server mounts the view, it unmounts a view
+that remains at the directory from a server that exited without unmounting it.
+When the view of a running server is mounted there, the server fails with
+`EBUSY`. Any other file system at the directory stays mounted below the view.
+When the kernel's FUSE protocol is older than 7.39, the server closes the view.
 
 ## What the view shows
 
