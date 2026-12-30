@@ -368,10 +368,11 @@ static int Serve(const Args &a) {
 	if (a.cache_size) {
 		server.EnableCache(a.cache_size, a.cache_fill_max);
 	}
-	int lfd = Listen(a.socket);
+	// The view first, so that it is mounted once the socket is there
 	if (!a.view.empty()) {
 		server.OpenView(a.view);
 	}
+	int lfd = Listen(a.socket);
 
 	struct sigaction sa;
 	memset(&sa, 0, sizeof(sa));
