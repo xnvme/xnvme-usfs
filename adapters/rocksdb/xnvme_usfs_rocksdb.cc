@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <ctime>
 #include <mutex>
 #include <set>
 #include <vector>
@@ -291,8 +292,8 @@ static std::set<std::string> locked;
 //! Holds the LOCK file open, and its name in 'locked'.
 class Lock : public FileLock {
 public:
-	Lock(std::string key_p, std::shared_ptr<::xnvme::fs::File> file_p)
-	    : key(std::move(key_p)), file(std::move(file_p)) {
+	Lock(std::string key_p, std::shared_ptr<::xnvme::fs::File> file_p, std::shared_ptr<char> held_p)
+	    : key(std::move(key_p)), file(std::move(file_p)), held(std::move(held_p)) {
 	}
 	~Lock() override {
 		std::lock_guard<std::mutex> guard(locked_mutex);
@@ -302,6 +303,7 @@ public:
 private:
 	std::string key;
 	std::shared_ptr<::xnvme::fs::File> file;
+	std::shared_ptr<char> held;
 };
 
 class XnvmeUsfsFileSystem : public FileSystem {
@@ -409,7 +411,13 @@ public:
 	}
 	IOStatus DeleteDir(const std::string &dirname, const IOOptions &, IODebugContext *) override {
 		return Guard([&]() {
-			Session()->Rmdir(xnvme_usfs_rocksdb::Name(dirname));
+			// xnvme_usfs_rmdir() removes what the directory holds as well, and RocksDB deletes directories that may
+			// hold files of others, as DestroyDB() does
+			auto name = xnvme_usfs_rocksdb::Name(dirname);
+			if (!Session()->List(name).empty()) {
+				return IOStatus::IOError(dirname, "directory not empty");
+			}
+			Session()->Rmdir(name);
 			return IOStatus::OK();
 		});
 	}
@@ -423,11 +431,17 @@ public:
 			return IOStatus::OK();
 		});
 	}
-	// The pool keeps no times
-	IOStatus GetFileModificationTime(const std::string &, const IOOptions &, uint64_t *file_mtime,
+	// The pool keeps no times. The time is now, so that no archived log is older than WAL_ttl_seconds; on an error
+	// RocksDB would leave the log out of WAL_size_limit_MB as well
+	IOStatus GetFileModificationTime(const std::string &fname, const IOOptions &, uint64_t *file_mtime,
 	                                 IODebugContext *) override {
-		*file_mtime = 0;
-		return IOStatus::OK();
+		return Guard([&]() {
+			if (!Session()->Stat(xnvme_usfs_rocksdb::Name(fname)).kind) {
+				return IOStatus::PathNotFound(fname);
+			}
+			*file_mtime = uint64_t(time(nullptr));
+			return IOStatus::OK();
+		});
 	}
 	IOStatus RenameFile(const std::string &src, const std::string &target, const IOOptions &,
 	                    IODebugContext *) override {
@@ -446,7 +460,9 @@ public:
 			}
 		}
 		auto status = Guard([&]() {
-			*held = new Lock(key, Session()->Open(name, Creating(false)));
+			// Opened before 'locks' is copied for the Lock, since Session() takes a copy for a lock that is held
+			auto file = Session()->Open(name, Creating(false));
+			*held = new Lock(key, std::move(file), locks);
 			return IOStatus::OK();
 		});
 		if (!status.ok()) {
@@ -518,10 +534,12 @@ public:
 	}
 
 private:
-	//! The pool's session, made on first use, so a FileSystem can be made before the server is asked anything.
+	//! The pool's session, made on first use, so a FileSystem can be made before the server is asked anything. One
+	//! whose server is gone is replaced, but not while a LOCK file is open in it: the next server has no owner for that
+	//! file, so another process may have locked the database since, and this one must fail until it opens it anew.
 	std::shared_ptr<::xnvme::fs::Session> Session() {
 		std::lock_guard<std::mutex> guard(lock);
-		if (!session || !session->Alive()) {
+		if (!session || (!session->Alive() && locks.use_count() == 1)) {
 			auto dir = getenv("XNVME_USFS_SOCKET_DIR");
 			auto homi = getenv("XNVME_USFS_HOMI_ID");
 			session = std::make_shared<::xnvme::fs::Session>(pool, dir && *dir ? dir : "/run/xnvme-usfs", "",
@@ -533,6 +551,8 @@ private:
 	std::string pool;
 	std::mutex lock;
 	std::shared_ptr<::xnvme::fs::Session> session;
+	//! Shared by each Lock of this file system.
+	std::shared_ptr<char> locks = std::make_shared<char>();
 };
 
 } // namespace xnvme_usfs_rocksdb
