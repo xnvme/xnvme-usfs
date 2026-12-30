@@ -405,6 +405,10 @@ static int Serve(const Args &a) {
 		if (fds[0].revents & POLLIN) {
 			int c = accept4(lfd, nullptr, nullptr, SOCK_CLOEXEC);
 			if (c >= 0) {
+				// A client that sends part of a request, or does not read its response, is dropped rather than waited for
+				struct timeval limit = {1, 0};
+				setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+				setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
 				server.Connect(c);
 				clients.push_back(c);
 			}

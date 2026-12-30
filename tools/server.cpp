@@ -55,6 +55,25 @@ Server::Server(std::unique_ptr<Pool> pool_p)
 		f->version = NextVersion();
 		files[e.name] = f;
 	}
+	Withhold();
+}
+
+void Server::Withhold() {
+	uint64_t total = 0;
+	for (auto &bits : used) {
+		total += bits.size();
+	}
+	uint64_t room = pool->AddressesRoom();
+	uint64_t excess = total > room ? total - room : 0;
+	for (size_t m = 0; m < used.size(); m++) {
+		for (auto i = used[m].size(); i-- > 0 && excess;) {
+			if (!used[m][i]) {
+				used[m][i] = true;
+				free_count[m]--;
+				excess--;
+			}
+		}
+	}
 }
 
 uint64_t Server::ExtentsFor(uint64_t size) const {
@@ -103,6 +122,14 @@ std::vector<ExtentAddr> Server::Allocate(uint64_t count) {
 	uint64_t total = 0;
 	for (auto n : free_count) {
 		total += n;
+	}
+	if (count > total && !pending_free.empty()) {
+		// The table on the drive still names these extents, of files truncated since
+		WriteTable();
+		total = 0;
+		for (auto n : free_count) {
+			total += n;
+		}
 	}
 	if (count > total) {
 		Fail(ENOSPC, "xnvme usfs: pool '%s' has %llu free extents, %llu asked for", sb.pool_name.c_str(),
@@ -217,6 +244,39 @@ void Server::FinishUnlink(const std::shared_ptr<ServedFile> &file) {
 	file->persistent = false;
 	if (file->opens == 0) {
 		Drop(*file, 0);
+	}
+}
+
+void Server::CheckParents(const std::string &name) const {
+	for (auto slash = name.find('/'); slash != std::string::npos; slash = name.find('/', slash + 1)) {
+		auto parent = name.substr(0, slash);
+		if (files.count(parent)) {
+			Fail(ENOTDIR, "xnvme usfs: '%s' is a file", parent.c_str());
+		}
+	}
+}
+
+void Server::CheckSize(uint64_t size) {
+	if (size > uint64_t(INT64_MAX)) {
+		Fail(EFBIG, "xnvme usfs: a file has at most %lld bytes, not %llu", (long long)INT64_MAX,
+		     (unsigned long long)size);
+	}
+}
+
+void Server::CheckRoom(uint64_t added, uint64_t removed) const {
+	if (added <= removed) {
+		return;
+	}
+	uint64_t nbytes = added - removed;
+	for (auto &d : dirs) {
+		nbytes += Pool::EntryBytes(d);
+	}
+	for (auto &kv : files) {
+		nbytes += kv.second->persistent ? Pool::EntryBytes(kv.first) : 0;
+	}
+	if (nbytes > pool->EntriesRoom()) {
+		Fail(ENOSPC, "xnvme usfs: the extent map table needs %llu bytes for names, a slot has room for %llu",
+		     (unsigned long long)nbytes, (unsigned long long)pool->EntriesRoom());
 	}
 }
 
@@ -409,6 +469,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 			if (!opts.create) {
 				Fail(ENOENT, "xnvme usfs: no file '%s'", name.c_str());
 			}
+			CheckParents(name);
 			file = std::make_shared<ServedFile>();
 			file->name = name;
 			file->version = NextVersion();
@@ -445,6 +506,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		auto handle = r.U64();
 		auto size = r.U64();
 		auto file = HandleOf(conn, handle);
+		CheckSize(size);
 		note = Format("close '%s' handle %llu size %llu (was %llu, durable %llu)", file->name.c_str(),
 		              (unsigned long long)handle, (unsigned long long)size, (unsigned long long)file->size,
 		              (unsigned long long)file->durable);
@@ -472,6 +534,10 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		auto file = HandleOf(conn, r.U64());
 		// A size past the last extent is a hole at the tail, which reads as zeros.
 		auto size = r.U64();
+		CheckSize(size);
+		if (file->linked && !file->persistent) {
+			CheckRoom(Pool::EntryBytes(file->name), 0);
+		}
 		file->size = file->durable = size;
 		ViewChanged(file->name);
 		if (file->linked) {
@@ -487,6 +553,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 	case Op::TRUNCATE: {
 		auto file = HandleOf(conn, r.U64());
 		auto size = r.U64();
+		CheckSize(size);
 		TruncateFile(*file, size);
 		ViewChanged(file->name);
 		Changed();
@@ -541,7 +608,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		if (files.count(name)) {
 			Fail(EEXIST, "xnvme usfs: '%s' is a file", name.c_str());
 		}
+		CheckParents(name);
 		if (!dirs.count(name)) {
+			CheckRoom(Pool::EntryBytes(name), 0);
 			dirs.insert(name);
 			names_version++;
 			WriteTable();
@@ -614,11 +683,16 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		if (IsDirectory(to)) {
 			Fail(EISDIR, "xnvme usfs: '%s' is a directory", to.c_str());
 		}
+		CheckParents(to);
 		std::shared_ptr<ServedFile> target;
 		auto t = files.find(to);
 		if (t != files.end()) {
 			target = t->second;
 			CheckOwner(*target, fd);
+		}
+		CheckRoom(Pool::EntryBytes(to), (file->persistent ? Pool::EntryBytes(from) : 0) +
+		                                    (target && target->persistent ? Pool::EntryBytes(to) : 0));
+		if (target) {
 			Unlink(target);
 		}
 		files.erase(from);

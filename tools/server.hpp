@@ -85,6 +85,8 @@ private:
 	std::shared_ptr<ServedFile> HandleOf(Conn &conn, uint64_t handle);
 	void CloseHandle(Conn &conn, uint64_t handle);
 
+	//! Marks free extents as used until the table has room for the addresses of the others.
+	void Withhold();
 	std::vector<ExtentAddr> Allocate(uint64_t count);
 	//! Frees an extent, or holds it while a read lease older than its release may still name it.
 	void Release(ExtentAddr e);
@@ -104,6 +106,14 @@ private:
 	void Unlink(const std::shared_ptr<ServedFile> &file);
 	void FinishUnlink(const std::shared_ptr<ServedFile> &file);
 	void CheckOwner(const ServedFile &file, int fd);
+	//! Throws ENOTDIR where a directory of 'name' is a file.
+	void CheckParents(const std::string &name) const;
+	//! Throws EFBIG for a size past INT64_MAX, below which no sum of a size and an extent overflows.
+	static void CheckSize(uint64_t size);
+	//! Throws ENOSPC where the table would have no room for the entries with 'added' bytes more and 'removed' less,
+	//! besides the addresses of all of the pool's extents. Called before a request changes anything, so that the
+	//! table of every accepted request fits.
+	void CheckRoom(uint64_t added, uint64_t removed) const;
 	//! Writes the directories and the persistent files, each file with its durable size and its extents, as the next
 	//! generation of the table. Rethrows ENOSPC; on any other failure prints the error and exits the process.
 	void WriteTable();

@@ -263,6 +263,13 @@ public:
 		return *members[i];
 	}
 	uint64_t ExtentsOn(size_t member) const;
+	//! The bytes a file or a directory takes in the table, without the addresses of its extents.
+	static uint64_t EntryBytes(const std::string &name);
+	//! The room a slot has for those, besides the addresses of all of the pool's extents.
+	uint64_t EntriesRoom() const;
+	//! How many extents a slot has room for besides the names: all of the pool's, but in a pool that an earlier version
+	//! formatted on members of different sizes.
+	uint64_t AddressesRoom() const;
 	std::vector<MemberInfo> Members() const;
 
 	//! The newest valid table of the two slots. Throws if neither holds one.
