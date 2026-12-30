@@ -8,7 +8,7 @@
  * process itself, through uPCIe or the kernel's io_uring
  *
  * A session is the process's connection to one pool's server; a file is a name in that pool. The
- * server allocates each extent of a file on the member with the largest share of its extents free, so
+ * bytes of a file are striped over the members in blocks of 256 KiB, or what mkfs was given, so
  * a read or a write may span several members; the synchronous calls wait for it, the asynchronous ones return
  * at once and are polled by the thread that submitted them. Calls return 0, a count, or a negative
  * errno; xnvme_usfs_dma_alloc() returns memory, or NULL with errno set. xnvme_usfs_errmsg() returns
@@ -75,7 +75,7 @@ struct xnvme_usfs_open_opts {
 struct xnvme_usfs_info {
 	uint32_t layout_version;
 	uint32_t nmembers;
-	uint64_t extent_size;
+	uint64_t extent_size; ///< The bytes of a block, in which space is allocated and striped over the members
 	uint64_t generation;
 	uint64_t files;
 };
@@ -84,7 +84,7 @@ struct xnvme_usfs_info {
  * The pool's cache, which 'xnvme usfs serve --cache-size' sets the size of, as this process uses it.
  * Every read through a handle opened without 'uncached' of struct xnvme_usfs_open_opts, other
  * than a direct read, goes through the cache. 'hits' and 'misses' count the pieces of such reads, each the part of a read
- * within one extent, that the cache held whole and that were read from the drive.
+ * that is one range of a member, that the cache held whole and that were read from the drive.
  */
 struct xnvme_usfs_cache {
 	uint64_t nbytes;   ///< The bytes of the cache's pages, 0 where the server has no cache
@@ -108,7 +108,7 @@ struct xnvme_usfs_entry {
 	char name[XNVME_USFS_NAME_MAX + 1]; ///< The entry's name in its directory, NUL-terminated
 };
 
-/** One member of the pool: its size and extents, and how many of those are free */
+/** One member of the pool: its size, its blocks of 'extent_size' bytes, and how many of those are free */
 struct xnvme_usfs_member {
 	uint64_t size;
 	uint64_t extents;

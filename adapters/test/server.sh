@@ -4,11 +4,10 @@
 # SPDX-License-Identifier: MIT
 #
 # The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
-# as it was, the index, a lease that fails part of the way, a request over two members, a client whose server is killed, the trace of the C
+# as it was, the index, a lease that the pool has no room for, a request over two members, a client whose server is killed, the trace of the C
 # interface's test, and the FUSE view, also after a server that was killed. Takes what with-xnvme-usfs.sh takes, with
-# two or three members, and root for the view. With three, how the server spreads extents, a request over three members
-# and the C interface's test also run on a pool of all of them. The third is to be smaller than the others, since the
-# spread over members of one size does not depend on their sizes.
+# two or three members, and root for the view. With three, where files are on members of different sizes, a request over
+# three members and the C interface's test also run on a pool of all of them. The third is to be smaller than the others.
 #
 #   XNVME_USFS_HOMI_ID=1 XNVME_USFS_MEMBER="0000:01:00.0 0000:02:00.0" test/server.sh
 set -eu
@@ -92,19 +91,21 @@ format 1M
 serve --view "$view"
 "$XNVME" test usfs-requests ci "$view" || fail "usfs-requests failed"
 stop
+"$XNVME" usfs info --pool ci $access >"$work/info"
+awk -F '\t' '$1 == "file" && $2 == "spare" { n = $5 } END { exit n != 2 }' "$work/info" ||
+	fail "the table has blocks past a file's committed size: $(cat "$work/info")"
 
 format 1M
 serve
 "$XNVME" test usfs-index ci || fail "usfs-index failed"
 stop
 
-# Enough extents that the lease of a file's takes more than one request
 format 64K
 serve
 "$XNVME" test usfs-lease ci || fail "usfs-lease failed"
 stop
 
-# An extent holds far more commands than a queue, so that a request that finishes one member first is seen
+# A block holds far more commands than a queue, so that a request that finishes one member first is seen
 format 64M
 serve
 "$XNVME" test usfs-turns ci 2 || fail "usfs-turns failed"
@@ -159,9 +160,12 @@ umount "$view"
 
 if [ "$#" -eq 3 ]; then
 	pool_of "$@"
-	format 64M
+	format 256K
 	serve
 	"$XNVME" test usfs-spread ci || fail "usfs-spread failed on three members"
+	stop
+	format 64M
+	serve
 	"$XNVME" test usfs-turns ci 3 || fail "usfs-turns failed on three members"
 	stop
 	format 1M

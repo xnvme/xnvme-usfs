@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // Requests that 'xnvme usfs serve' fails, and what they leave: a client that sends part of a request delays no other, a
-// file is no directory, a size has a limit, extents that a client leased into a hole and did not commit go with it, the extents of a truncated file can be leased at once, and when the
-// table has no room for another name, the files committed before can still be committed and removed. Run beside the
+// file is no directory, a size has a limit, blocks that a client leased into a hole and did not commit go with it, the blocks of a truncated file
+// can be leased at once, and when the table has no room for another name, the files committed before can still be committed and removed. The file "spare" is
+// left with a size of one block and a byte, for which the table is to have two of the eight blocks leased. Run beside the
 // server of an empty pool with XNVME_USFS_SOCKET_DIR set. VIEW is where the server has its view, if it has one: a file
 // open there has its new size at once when another is renamed onto it and when a client opens it with truncate.
 //
@@ -50,9 +51,9 @@ static int Code(F call) {
 	}
 }
 
-static uint64_t FreeExtents(Client &c) {
+static uint64_t FreeBlocks(Client &c) {
 	uint64_t n = 0;
-	for (auto f : c.Info().free_extents) {
+	for (auto f : c.Info().free_blocks) {
 		n += f;
 	}
 	return n;
@@ -103,14 +104,14 @@ static void Names(Client &c) {
 static void Sizes(Client &c) {
 	auto o = c.Open("sized", OpenOptions{true, false, false});
 	c.Lease(o.handle, 2);
-	c.Commit(o.handle, c.Pool().extent_size + 1);
+	c.Commit(o.handle, c.Pool().block_size + 1);
 	uint64_t most = UINT64_MAX;
 	CHECK(Code([&] { c.Commit(o.handle, most); }) == EFBIG);
 	CHECK(Code([&] { c.Truncate(o.handle, most); }) == EFBIG);
 	CHECK(Code([&] { c.Close(o.handle, most); }) == EFBIG);
-	c.Close(o.handle, c.Pool().extent_size + 1);
+	c.Close(o.handle, c.Pool().block_size + 1);
 	auto again = c.Open("sized", {});
-	CHECK(again.extents.size() == 2);
+	CHECK(Blocks(again.extents) == 2);
 	c.Close(again.handle, again.size);
 	c.Remove("sized");
 }
@@ -130,8 +131,8 @@ static Opened OpenAfterExit(Client &c, const std::string &name) {
 }
 
 static void Uncommitted(Client &c, const std::string &socket_path, const std::string &pool) {
-	auto es = c.Pool().extent_size;
-	auto before = FreeExtents(c);
+	auto es = c.Pool().block_size;
+	auto before = FreeBlocks(c);
 	{
 		Client exits(socket_path, pool);
 		auto o = exits.Open("hole", OpenOptions{true, false, false});
@@ -144,14 +145,14 @@ static void Uncommitted(Client &c, const std::string &socket_path, const std::st
 	}
 	auto o = OpenAfterExit(c, "hole");
 	CHECK(o.size == 4 * es);
-	CHECK(o.extents.size() == 1);
+	CHECK(Blocks(o.extents) == 1);
 	c.Lease(o.handle, 2);
 	c.Close(o.handle, o.size);
 	o = c.Open("hole", {});
-	CHECK(o.extents.size() == 3);
+	CHECK(Blocks(o.extents) == 3);
 	c.Close(o.handle, o.size);
 	{
-		// The truncate removes the extents leased into the hole, and those after it are appended
+		// The truncate removes the blocks leased into the hole, and those after it are appended
 		Client exits(socket_path, pool);
 		auto again = exits.Open("hole", {});
 		exits.Truncate(again.handle, 0);
@@ -162,26 +163,24 @@ static void Uncommitted(Client &c, const std::string &socket_path, const std::st
 		exits.Truncate(again.handle, 3 * es);
 	}
 	o = OpenAfterExit(c, "hole");
-	CHECK(o.extents.size() == 3);
+	CHECK(Blocks(o.extents) == 3);
 	c.Close(o.handle, o.size);
 	c.Remove("hole");
-	CHECK(FreeExtents(c) == before);
+	CHECK(FreeBlocks(c) == before);
 }
 
 static void Truncated(Client &c) {
 	auto o = c.Open("full", OpenOptions{true, false, false});
-	uint64_t all = 0;
-	for (uint64_t n; (n = FreeExtents(c)) > 0; all += n) {
-		n = std::min<uint64_t>(n, MAX_LEASE);
-		c.Lease(o.handle, uint32_t(n));
-	}
-	c.Commit(o.handle, all * c.Pool().extent_size);
+	uint64_t all = FreeBlocks(c);
+	c.Lease(o.handle, all);
+	CHECK(FreeBlocks(c) == 0);
+	c.Commit(o.handle, all * c.Pool().block_size);
 	CHECK(Code([&] { c.Lease(o.handle, 1); }) == ENOSPC);
 	c.Truncate(o.handle, 0);
 	CHECK(Code([&] { c.Lease(o.handle, 1); }) == 0);
 	c.Close(o.handle, 0);
 	c.Remove("full");
-	CHECK(FreeExtents(c) == all);
+	CHECK(FreeBlocks(c) == all);
 }
 
 static void FullTable(Client &c) {
@@ -204,9 +203,9 @@ static void FullTable(Client &c) {
 		code = Code([&] { Make(c, std::string(n, 'p')); });
 	}
 	auto first = "many/" + longest + "100000";
-	// The extents of a file are not among what the names have used up
-	auto free_before = FreeExtents(c);
-	CHECK(Code([&] { c.Lease(held.handle, uint32_t(std::min<uint64_t>(free_before, MAX_LEASE))); }) == 0);
+	// The blocks of a file are not among what the names have used up
+	auto free_before = FreeBlocks(c);
+	CHECK(Code([&] { c.Lease(held.handle, free_before); }) == 0);
 	CHECK(Code([&] { c.Commit(held.handle, 1); }) == 0);
 	CHECK(Code([&] { c.Mkdir("dir" + longest); }) == ENOSPC);
 	CHECK(c.StatName("dir" + longest).kind == 0);
@@ -214,15 +213,23 @@ static void FullTable(Client &c) {
 	CHECK(c.StatName(first).kind == uint8_t(EntryKind::FILE));
 	CHECK(Code([&] { c.Rename(first, "short"); }) == 0);
 	c.Close(held.handle, 1);
-	free_before = FreeExtents(c);
+	free_before = FreeBlocks(c);
 	CHECK(Code([&] { c.Remove("held"); }) == 0);
-	CHECK(FreeExtents(c) > free_before);
+	CHECK(FreeBlocks(c) > free_before);
 	CHECK(Code([&] { c.Rmdir("many"); }) == 0);
 	CHECK(Code([&] { Make(c, "after"); }) == 0);
 }
 
+//! Leaves a file that has more blocks than its committed size needs, for the caller to look for in the table: the
+//! table is not written after this, since the client neither closes the file nor commits again.
+static void Spare(Client &c) {
+	auto o = c.Open("spare", OpenOptions{true, false, false});
+	c.Lease(o.handle, 8);
+	c.Commit(o.handle, c.Pool().block_size + 1);
+}
+
 static void View(Client &c, const std::string &view) {
-	auto es = c.Pool().extent_size;
+	auto es = c.Pool().block_size;
 	for (uint32_t n : {1, 2}) {
 		auto o = c.Open("view" + std::to_string(n), OpenOptions{true, false, false});
 		c.Lease(o.handle, n);
@@ -262,6 +269,7 @@ int main(int argc, char **argv) {
 		Uncommitted(c, socket, argv[1]);
 		Truncated(c);
 		FullTable(c);
+		Spare(c);
 	} catch (Error &err) {
 		fprintf(stderr, "xnvme-test-usfs-requests: %s\n", err.what());
 		return 1;

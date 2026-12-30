@@ -17,7 +17,7 @@ The server creates the cache in a memfd and allocates its memory with
 `fallocate()` when it starts, so the memory is charged to the server and a
 client does not fail for want of it. The server passes the memfd to each
 client with the response to `HELLO`, and the client maps it. The cache holds
-pages of the members' largest block size, at least 4 KiB. The extent size and
+pages of the members' largest block size, at least 4 KiB. The pool's block size and
 the data offset of the pool must be multiples of the page, or the server does
 not start.
 
@@ -54,9 +54,9 @@ bytes for each page, 0.5% of the cache's size with pages of 4 KiB.
 ## Reads and writes
 
 A page is keyed by its member and its offset on the member, not by a file. The
-page holds what the drive holds at that place, whichever file the extent
+page holds what the drive holds at that place, whichever file that place
 belongs to. A read through the cache looks up each page of each piece of the
-read, where a piece is the part of the read within one extent. When the cache
+read, where a piece is the part of the read that is one range of a member. When the cache
 holds every page of a piece, the library copies the piece from the cache.
 Otherwise the library reads the piece's pages from the drive, into the
 caller's buffer where the piece is whole pages, and puts them into the cache

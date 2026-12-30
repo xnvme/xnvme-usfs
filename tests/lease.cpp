@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// A write that fails because the pool has too few extents, after the server leased a first batch of them, leaves the
-// rest of a sparse file reading as zeros and not what an earlier file wrote. Run beside the server of an empty pool with
-// more than 6000 extents, with XNVME_USFS_SOCKET_DIR and XNVME_USFS_HOMI_ID set.
+// A write that fails because the pool has too few blocks leaves a sparse file reading as zeros and not what an earlier
+// file wrote. Run beside the server of an empty pool with more than 6000 blocks, with XNVME_USFS_SOCKET_DIR and
+// XNVME_USFS_HOMI_ID set.
 //
 //   xnvme-test-usfs-lease POOL
 
@@ -20,13 +20,11 @@
 
 using namespace xnvme_usfs;
 
-//! More than MAX_LEASE, so that the lease of the file's extents takes two requests, of which the second fails
 static constexpr uint64_t FREE = 6000;
-static_assert(FREE > MAX_LEASE);
 
-static uint64_t FreeExtents(Client &c) {
+static uint64_t FreeBlocks(Client &c) {
 	uint64_t n = 0;
-	for (auto f : c.Info().free_extents) {
+	for (auto f : c.Info().free_blocks) {
 		n += f;
 	}
 	return n;
@@ -47,25 +45,23 @@ int main(int argc, char **argv) {
 		auto &server = session->client;
 		OpenOptions create {true, true, false};
 
-		// The first extent of the pool holds 0xaa, and is free again once all but FREE are leased to another file
-		std::vector<uint8_t> bytes(session->extent_size, 0xaa);
+		// The first block of the pool holds 0xaa, and is free again once all but FREE are leased to another file
+		std::vector<uint8_t> bytes(session->block_size, 0xaa);
 		auto old = session->Open("old", create);
 		old->Write(bytes.data(), bytes.size(), 0);
 		old->Sync();
 		auto rest = server.Open("rest", create);
-		for (uint64_t n; (n = FreeExtents(server)) > FREE - 1;) {
-			server.Lease(rest.handle, uint32_t(std::min<uint64_t>(n - (FREE - 1), MAX_LEASE)));
-		}
+		server.Lease(rest.handle, FreeBlocks(server) - (FREE - 1));
 		session->Remove("old");
 		old.reset();
-		if (FreeExtents(server) != FREE) {
-			fprintf(stderr, "xnvme-test-usfs-lease: %llu extents are free, not %llu\n",
-			        (unsigned long long)FreeExtents(server), (unsigned long long)FREE);
+		if (FreeBlocks(server) != FREE) {
+			fprintf(stderr, "xnvme-test-usfs-lease: %llu blocks are free, not %llu\n",
+			        (unsigned long long)FreeBlocks(server), (unsigned long long)FREE);
 			return 1;
 		}
 
 		auto sparse = session->Open("sparse", create);
-		uint64_t size = (FREE + 1000) * session->extent_size;
+		uint64_t size = (FREE + 1000) * session->block_size;
 		sparse->Truncate(size);
 		int code = 0;
 		try {

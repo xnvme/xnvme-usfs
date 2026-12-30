@@ -139,8 +139,8 @@ either order. The extension therefore copies a later write to a range that a
 write in flight covers into the earlier write as well, and writes the earlier
 write again once it is reaped. A read of a temporary file copies the bytes of
 the writes in flight over the bytes it read from the drives (`Overlay`). A
-truncate that would cut a write in flight does nothing, so that no extent the
-write may be written to is leased to another file. The extents are freed when
+truncate that would cut a write in flight does nothing, so that no block the
+write may be written to is leased to another file. The blocks are freed when
 DuckDB removes the file.
 
 ## Pool information
@@ -155,10 +155,10 @@ of the pool. The values come from `Session::Info()`, which calls
 | `member_index` | `BIGINT` | the member's place in the pool |
 | `member` | `VARCHAR` | the member's name |
 | `size_bytes` | `BIGINT` | the member's size |
-| `extents` | `BIGINT` | the member's extents |
-| `free_extents` | `BIGINT` | the member's extents that the server can lease |
+| `extents` | `BIGINT` | the member's blocks of `extent_size` bytes |
+| `free_extents` | `BIGINT` | those of the blocks that the server can lease |
 | `layout_version` | `INTEGER` | the layout version of the superblocks |
-| `extent_size` | `BIGINT` | the extent size in bytes |
+| `extent_size` | `BIGINT` | the block size of the pool in bytes |
 | `generation` | `BIGINT` | the generation of the last table written |
 | `files` | `BIGINT` | the files the server has, committed or not |
 

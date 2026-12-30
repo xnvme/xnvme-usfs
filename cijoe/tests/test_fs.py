@@ -343,7 +343,7 @@ def _mounted_pool_keeps_a_file(cijoe, env, member, label):
     assert not err, "mkfs.xnvme-usfs failed"
 
     _mount(cijoe, env, member)
-    # Not a multiple of the block size, and larger than an extent
+    # Not a multiple of the block size, and larger than a block
     err, _ = cijoe.run(
         f"head -c 5242883 /dev/urandom > {WORK}/in.bin"
         f" && {env} xnvme usfs cp {label} in {WORK}/in.bin t.db && cmp {VIEW}/t.db {WORK}/in.bin"
@@ -417,13 +417,12 @@ def test_requests(cijoe, device, be_opts, cli_args):
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_lease(cijoe, device, be_opts, cli_args):
-    """A write that fails after the server leased some of its extents leaves a sparse file reading as zeros"""
+    """A write that fails for which the pool has too few blocks leaves a sparse file reading as zeros"""
 
     homi_id = _served(cijoe, be_opts)
     access = _access([device["uri"]], homi_id)
     _workdir(cijoe)
 
-    # Enough extents that the lease of a file's takes more than one request
     err, _ = cijoe.run(
         f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 64K --overwrite"
     )
@@ -443,7 +442,7 @@ def test_lease(cijoe, device, be_opts, cli_args):
 def test_orphan(cijoe, device, be_opts, cli_args):
     """
     A client whose server was killed does no more I/O on its files, so a file that another client writes through the
-    next server, to extents the first client held, keeps its bytes
+    next server, to blocks the first client held, keeps its bytes
     """
 
     homi_id = _served(cijoe, be_opts)
@@ -490,7 +489,7 @@ def test_turns(cijoe, device, be_opts, cli_args):
     access = _access(_controllers(2), homi_id)
     _workdir(cijoe)
 
-    # An extent holds far more commands than a queue, so that a request that finishes one member first is seen
+    # A block holds far more commands than a queue, so that a request that finishes one member first is seen
     err, _ = cijoe.run(
         f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 64M --overwrite"
     )
@@ -595,7 +594,7 @@ def test_cli(cijoe, device, be_opts, cli_args):
     )
     _fails(cijoe, fs("mkfs", "p", [m1], "--extent-size 3M --overwrite"), "power of two")
     _fails(
-        cijoe, fs("mkfs", "p", [m1], "--extent-size 1T --overwrite"), "holds no extent"
+        cijoe, fs("mkfs", "p", [m1], "--extent-size 1T --overwrite"), "holds no block"
     )
 
     # The member list is part of the pool: a subset or a reordering is refused
@@ -610,8 +609,8 @@ def test_cli(cijoe, device, be_opts, cli_args):
     poke(0, "4e4e4e4e4e4e4e4e")
     _fails(cijoe, fs("info", "p", [m0]), "bad magic")
     mkfs("p", [m0])
-    poke(8, "03000000")
-    _fails(cijoe, fs("info", "p", [m0]), "layout version 3")
+    poke(8, "04000000")
+    _fails(cijoe, fs("info", "p", [m0]), "layout version 4")
     mkfs("p", [m0])
     poke(100, "ff")
     _fails(cijoe, fs("info", "p", [m0]), "checksum mismatch")
@@ -729,7 +728,7 @@ def test_view(cijoe, device, be_opts, cli_args):
         )
         check(f'[ -z "$(ls {VIEW})" ]', "a fresh pool's view is not empty")
 
-        # Not a multiple of the block size, and larger than an extent, so reading it whole spans extents
+        # Not a multiple of the block size, and larger than a block, so reading it whole spans blocks
         check(
             f"head -c 3000017 /dev/urandom > {WORK}/v.bin && head -c 4096 /dev/urandom > {WORK}/w.bin"
             f" && {env} xnvme usfs cp {POOL} in {WORK}/v.bin v.db"

@@ -245,7 +245,7 @@ int xnvme_usfs_info(struct xnvme_usfs_session *s, struct xnvme_usfs_info *info) 
 		auto stats = s->session->client.Info();
 		info->layout_version = stats.layout_version;
 		info->nmembers = uint32_t(stats.members.size());
-		info->extent_size = stats.extent_size;
+		info->extent_size = stats.block_size;
 		info->generation = stats.generation;
 		info->files = stats.files;
 		return 0;
@@ -290,9 +290,9 @@ int xnvme_usfs_members(struct xnvme_usfs_session *s, uint64_t offset, struct xnv
 			}
 			members[i] = {};
 			members[i].size = m.size;
-			members[i].extents = m.extents;
+			members[i].extents = m.blocks;
 			members[i].free_extents =
-			    first + i < stats.free_extents.size() ? stats.free_extents[first + i] : 0;
+			    first + i < stats.free_blocks.size() ? stats.free_blocks[first + i] : 0;
 			std::memcpy(members[i].path, m.path.c_str(), m.path.size());
 		}
 		*count = n;
@@ -343,7 +343,7 @@ int xnvme_usfs_submit_direct(struct xnvme_usfs_file *f, struct xnvme_usfs_req *r
 }
 
 uint32_t xnvme_usfs_block_size(struct xnvme_usfs_session *s) {
-	return s->session->block_size;
+	return s->session->lba_size;
 }
 
 void *xnvme_usfs_dma_alloc(struct xnvme_usfs_session *s, uint64_t nbytes) {

@@ -58,9 +58,11 @@ it. The library does not reconnect: every later call on the session fails with
 ## Frames and encodings
 
 Every request and every answer is a frame: a 32-bit length, then a body of
-that many bytes, at most 64 MiB (`MAX_FRAME`). All integers are little-endian.
+that many bytes, at most 64 KiB for a request (`MAX_REQUEST`) and 1 GiB for an
+answer (`MAX_FRAME`). All integers are little-endian.
 A string is a 32-bit length and that many bytes, with no NUL byte. A list of
-extents is a 32-bit count and one 64-bit address per extent.
+extents is a 32-bit count, and for each extent its logical block, its physical
+block and its number of blocks.
 
 The body of a request is an 8-bit operation code and the arguments of the
 operation. The body of an answer starts with a 32-bit status. A status of 0 is
@@ -69,7 +71,7 @@ and is followed by a string with the server's message. The library returns the
 negated errno value from the call, and `xnvme_usfs_errmsg()` returns the
 message.
 
-The server closes a connection that sends a frame longer than 64 MiB or that
+The server closes a connection that sends a frame longer than 64 KiB or that
 ends inside a frame. The server answers with `EPROTO` to a request that has
 too few bytes for its arguments, and to an unknown operation code.
 
@@ -81,10 +83,10 @@ The first request on a connection must be `HELLO`; any other request before
 
 | Code | Operation | Arguments | Results |
 |--|--|--|--|
-| 1 | `HELLO` | protocol version (32 bits, 3), pool name | extent size, data offset, member names (a 32-bit count and a string each), the bytes of the cache's pages (0 for none) |
+| 1 | `HELLO` | protocol version (32 bits, 4), pool name | block size, data offset, members (a 32-bit count, then name and number of blocks each), the bytes of the cache's pages (0 for none) |
 | 2 | `OPEN` | name, flags (32 bits: 1 create, 2 truncate, 4 exclusive) | handle, size, extents, modified (8 bits: 1 when the request created or truncated the file) |
 | 3 | `CLOSE` | handle, size | none |
-| 4 | `LEASE` | handle, count (32 bits, 1 to 4096) | the new extents |
+| 4 | `LEASE` | handle, number of blocks (1 or more) | the new ranges (a 32-bit count, then first physical block and number of blocks each) |
 | 5 | `COMMIT` | handle, size | none |
 | 6 | `TRUNCATE` | handle, size | none |
 | 7 | `STAT` | name | kind (8 bits: 0 none, 1 file, 2 directory), size, version of the contents |
@@ -93,14 +95,14 @@ The first request on a connection must be `HELLO`; any other request before
 | 10 | `RMDIR` | name | none |
 | 11 | `REMOVE` | name | none |
 | 12 | `RENAME` | name, new name | none |
-| 13 | `INFO` | none | pool name, layout version (32 bits), extent size, generation, number of files, members (a 32-bit count, then name, size, extents and free extents each) |
-| 14 | `INDEX` | none | lease, version, extent size, data offset, members (a 32-bit count, then name, md chunk size, and a 32-bit count of drives with a name and a start each), directories (a 32-bit count and a string each), files (a 32-bit count, then name, size and extents each) |
+| 13 | `INFO` | none | pool name, layout version (32 bits), block size, generation, number of files, members (a 32-bit count, then name, size, blocks and free blocks each) |
+| 14 | `INDEX` | none | lease, version, block size, data offset, members (a 32-bit count, then name, md chunk size, number of blocks, and a 32-bit count of drives with a name and a start each), directories (a 32-bit count and a string each), files (a 32-bit count, then name, size and extents each) |
 | 15 | `WATCH` | lease | the version that made the index stale |
 | 16 | `RELEASE` | lease | none |
 | 17 | `MODIFY` | handle | none |
 
 Fields without a stated width are 64 bits. Handles, sizes and offsets are
-64-bit integers; extents are 64-bit [addresses](extents.md#extent-addresses).
+64-bit integers. [Extents and striping](extents.md) describes blocks.
 
 `HELLO` fails with `EPROTO` for another protocol version and with `ENOENT`
 when the server serves another pool. A client computes the location of file

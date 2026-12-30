@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "space.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -17,9 +19,9 @@ struct xnvme_dev;
 namespace xnvme_usfs {
 
 constexpr uint64_t SUPERBLOCK_SIZE = 4096;
-constexpr uint32_t LAYOUT_VERSION = 2;
-constexpr uint64_t DEFAULT_EXTENT_SIZE = 64ULL << 20;
-constexpr uint64_t MIN_EXTENT_SIZE = 64ULL << 10;
+constexpr uint32_t LAYOUT_VERSION = 3;
+constexpr uint64_t DEFAULT_BLOCK_SIZE = 256ULL << 10;
+constexpr uint64_t MIN_BLOCK_SIZE = 64ULL << 10;
 constexpr uint64_t DATA_ALIGN = 1ULL << 20;
 constexpr size_t MAX_MEMBERS = 16;
 constexpr size_t MAX_MEMBER_PATH = 128;
@@ -29,26 +31,14 @@ constexpr size_t MAX_FILE_NAME = 255;
 constexpr uint8_t PARTITION_TYPE[16] = {0x88, 0xaa, 0x4f, 0xa0, 0x5a, 0x13, 0x57, 0x44,
                                         0xb8, 0xf6, 0xdb, 0x8b, 0xba, 0xf3, 0x44, 0xb8};
 
-//! An extent's address: the member in the top byte, the extent's index on that member below.
-using ExtentAddr = uint64_t;
-
-inline ExtentAddr MakeExtent(uint32_t member, uint64_t index) {
-	return (uint64_t(member) << 56) | index;
-}
-inline uint32_t ExtentMember(ExtentAddr e) {
-	return uint32_t(e >> 56);
-}
-inline uint64_t ExtentIndex(ExtentAddr e) {
-	return e & ((1ULL << 56) - 1);
-}
-
 //! The first SUPERBLOCK_SIZE bytes of every member, little-endian; the last four hold a CRC-32 of the rest.
 //! Every member has the same slot size and data offset; only member 0's slots hold the table.
 struct Superblock {
 	uint32_t layout_version = LAYOUT_VERSION;
 	uint32_t member_index = 0;
 	uint8_t pool_uuid[16] = {0};
-	uint64_t extent_size = DEFAULT_EXTENT_SIZE;
+	//! The unit in which space is allocated to files, and in which it is striped over the members
+	uint64_t block_size = DEFAULT_BLOCK_SIZE;
 	//! Two slots of this size follow the superblock; the extent map table alternates between them.
 	uint64_t slot_size = 0;
 	uint64_t data_offset = 0;
@@ -75,12 +65,12 @@ struct Access {
 
 enum class EntryKind : uint8_t { FILE = 1, DIRECTORY = 2 };
 
-//! A file or directory as committed: its name, its durable size and its extents in the order of their file offsets.
+//! A file or directory as committed: its name, its durable size and its extents.
 struct Entry {
 	std::string name;
 	EntryKind kind = EntryKind::FILE;
 	uint64_t size = 0;
-	std::vector<ExtentAddr> extents;
+	Extents extents;
 };
 
 //! The pool's namespace and extent maps as of one commit.
@@ -241,7 +231,8 @@ private:
 struct MemberInfo {
 	std::string path;
 	uint64_t size;
-	uint64_t extents;
+	//! The blocks of its data area
+	uint64_t blocks;
 };
 
 //! One or more members, each carrying a superblock that names the pool and lists all of them.
@@ -250,7 +241,7 @@ public:
 	//! Writes an empty table to member 0 and a superblock to every member. Throws EEXIST for a member that already
 	//! holds a superblock, unless `overwrite`.
 	static std::unique_ptr<Pool> Format(const std::string &name, const std::vector<std::string> &members,
-	                                    const Access &access, uint64_t extent_size, bool overwrite);
+	                                    const Access &access, uint64_t block_size, bool overwrite);
 	//! The superblock of one member, naming its pool and every member of it, as a mount reads it to open the pool.
 	static Superblock Peek(const std::string &member, const Access &access);
 	//! Reads and checks every member's superblock against the others and against `members`.
@@ -266,14 +257,12 @@ public:
 	Member &GetMember(size_t i) {
 		return *members[i];
 	}
-	uint64_t ExtentsOn(size_t member) const;
-	//! The bytes a file or a directory takes in the table, without the addresses of its extents.
+	uint64_t BlocksOn(size_t member) const;
+	Geometry Shape() const;
+	//! The bytes a file or a directory takes in the table, without its extents.
 	static uint64_t EntryBytes(const std::string &name);
-	//! The room a slot has for those, besides the addresses of all of the pool's extents.
+	//! The room a slot has for those, besides an extent for every block of the pool.
 	uint64_t EntriesRoom() const;
-	//! How many extents a slot has room for besides the names: all of the pool's, but in a pool that an earlier version
-	//! formatted on members of different sizes.
-	uint64_t AddressesRoom() const;
 	std::vector<MemberInfo> Members() const;
 
 	//! The newest valid table of the two slots. Throws if neither holds one.
@@ -300,9 +289,9 @@ std::vector<std::string> MemberDrives(const std::string &member);
 //! Fails for a file name the pool cannot hold: empty components, "." or "..", over MAX_FILE_NAME bytes.
 void ValidateName(const std::string &name);
 
-//! Byte offset of an extent on its member.
-inline uint64_t ExtentOffset(const Superblock &sb, ExtentAddr e) {
-	return sb.data_offset + ExtentIndex(e) * sb.extent_size;
+//! Byte offset of a block on its member.
+inline uint64_t OffsetOn(const Superblock &sb, const Geometry::Place &place) {
+	return sb.data_offset + place.index * sb.block_size;
 }
 
 } // namespace xnvme_usfs

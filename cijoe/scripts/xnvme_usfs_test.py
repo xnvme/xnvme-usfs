@@ -14,7 +14,7 @@ pools of one member each:
   bench         xnvme-usfs-bench, every workload synchronous and asynchronous, briefly, with every sector checked;
                 without the server's cache, then with a cache of 64 MiB
   capi          tests/capi.c on the C interface: with appends written through, with appends held until a sync, and on
-                a pool of 64 MiB extents instead of the harness's 1 MiB; then the latter two with a cache of 64 MiB
+                a pool of 64 MiB blocks instead of the default of 256 KiB; then the latter two with a cache of 64 MiB
   rocksdb       RocksDB through the plugin: its file system and basic database tests, and db_bench
   two-engines   DuckDB and RocksDB on one pool at once, each database checked after
   two-pools     one DuckDB process with a database on each of two pools, a pool to each member

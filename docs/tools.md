@@ -79,13 +79,13 @@ xnvme usfs mkfs --pool NAME --member MEMBER... ACCESS [--extent-size BYTES] [--o
 
 Formats the members as a pool. `mkfs` writes a superblock to every member,
 which names the pool and all its members, and an empty table to member 0.
-The extent size is 64 MiB unless `--extent-size` gives another size, which
-must be a power of two of at least 64 KiB. `mkfs` fails with `EEXIST` when a
+`--extent-size` sets the block size, in which space is allocated and striped
+over the members: a power of two of at least 64 KiB, by default 256 KiB. `mkfs` fails with `EEXIST` when a
 member already contains a superblock of xnvme usfs, unless `--overwrite` is
 given. `mkfs` fails with `EBUSY` when a running `xnvme usfs serve` or another
 `xnvme usfs mkfs` has locked one of the drives. `mkfs` prints one line for each
 member, with the name of the member, its size in bytes and its number of
-extents, separated by tabs.
+blocks, separated by tabs.
 
 ```
 xnvme usfs mkfs --pool scan --member 0000:03:00.0 --member 0000:04:00.0 --homi-id 1
@@ -147,7 +147,8 @@ tabs. The first five lines give `pool`, `layout_version`, `extent_size`,
 `slot_size` and `generation`, each followed by its value. Then follows one
 line for each directory, with `dir` and the name of the directory, and one
 line for each committed file, with `file`, the name of the file, its
-committed size and its number of extents. A file that no client has committed
+committed size, its number of extents and its number of blocks. `extent_size`
+is the block size of the pool. A file that no client has committed
 is not in the table, so `info` does not print it. `info` does not print the
 members.
 
@@ -201,7 +202,7 @@ mkfs.xnvme-usfs [-L NAME] [-E EXTENT_SIZE] [-f] [-H N] MEMBER...
 
 Formats a pool as `xnvme usfs mkfs` does, and takes the options of a `mkfs`
 helper. The name of the pool is `xnvme-usfs` unless `-L` gives another name.
-`-E` sets the extent size, and `-f` has the effect of `--overwrite`. `-H`
+`-E` sets the block size, and `-f` has the effect of `--overwrite`. `-H`
 gives the HOMI id, which defaults to the value of `XNVME_USFS_HOMI_ID`. The
 backend is the value of `XNVME_USFS_BACKEND`, or `upcie` when that variable is
 unset or empty.

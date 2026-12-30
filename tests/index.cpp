@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // The index a reader outside the engines takes of a pool 'xnvme usfs serve' serves: the files' sizes and extents as their
-// writer leased and committed them, a watch answered only once another client changes the pool, and the extents of
+// writer leased and committed them, a watch answered only once another client changes the pool, and the blocks of
 // a removed file kept from reuse while a read lease older than the removal is held, given back by its release or by
 // its connection closing. Run beside the server with XNVME_USFS_SOCKET_DIR set.
 //
@@ -34,9 +34,9 @@ static int failures;
 		}                                                                                                              \
 	} while (0)
 
-static uint64_t FreeExtents(Client &c) {
+static uint64_t FreeBlocks(Client &c) {
 	uint64_t n = 0;
-	for (auto f : c.Info().free_extents) {
+	for (auto f : c.Info().free_blocks) {
 		n += f;
 	}
 	return n;
@@ -51,10 +51,13 @@ static const IndexedFile *Find(const Index &ix, const std::string &name) {
 	return nullptr;
 }
 
-//! Writes 'name' with 'extents' leased and 'size' committed, and returns what was leased.
-static std::vector<ExtentAddr> Write(Client &c, const std::string &name, uint32_t extents, uint64_t size) {
+//! Writes 'name' with 'blocks' leased and 'size' committed, and returns what was leased.
+static Extents Write(Client &c, const std::string &name, uint64_t blocks, uint64_t size) {
 	auto o = c.Open(name, OpenOptions{true, true, false});
-	auto got = c.Lease(o.handle, extents);
+	Extents got;
+	for (auto &range : c.Lease(o.handle, blocks)) {
+		Append(got, range);
+	}
 	c.Commit(o.handle, size);
 	c.Close(o.handle, size);
 	return got;
@@ -70,23 +73,25 @@ int main(int argc, char **argv) {
 	try {
 		Client writer(socket, argv[1]);
 		Client reader(socket, argv[1]);
-		auto extent = writer.Pool().extent_size;
+		auto block = writer.Pool().block_size;
 
-		// Two extents and a bit committed: the index names three, the last one in part. Exactly three are leased, since
-		// one leased past the end would be freed at a later table write, and held by the lease too
-		auto leased = Write(writer, "index/a", 3, 2 * extent + 5);
+		// Two blocks and a bit committed: the index names three, the last one in part
+		auto leased = Write(writer, "index/a", 3, 2 * block + 5);
 		auto ix = reader.MakeIndex();
 		auto a = Find(ix, "index/a");
 		CHECK(a != nullptr);
 		if (a) {
-			CHECK(a->size == 2 * extent + 5);
+			CHECK(a->size == 2 * block + 5);
 			CHECK(a->extents == leased);
 		}
-		CHECK(ix.extent_size == extent);
+		CHECK(ix.block_size == block);
 		CHECK(ix.members.size() == writer.Pool().members.size());
+		uint64_t blocks = 0;
 		for (auto &m : ix.members) {
+			blocks += m.blocks;
 			CHECK(m.stripe == 0 ? m.places.size() == 1 && m.places[0].drive == m.path : m.places.size() > 1);
 		}
+		CHECK(blocks == FreeBlocks(writer) + 3);
 
 		std::atomic<uint64_t> recalled {0};
 		std::thread watch([&] { recalled = reader.Watch(ix.lease); });
@@ -96,11 +101,11 @@ int main(int argc, char **argv) {
 		watch.join();
 		CHECK(recalled > ix.version);
 
-		auto free_before = FreeExtents(writer);
+		auto free_before = FreeBlocks(writer);
 		writer.Remove("index/a");
-		CHECK(FreeExtents(writer) == free_before);
+		CHECK(FreeBlocks(writer) == free_before);
 		reader.Release(ix.lease);
-		CHECK(FreeExtents(writer) == free_before + 3);
+		CHECK(FreeBlocks(writer) == free_before + 3);
 		try {
 			reader.Watch(ix.lease);
 			CHECK(!"a released lease is watched");
@@ -109,17 +114,17 @@ int main(int argc, char **argv) {
 		}
 
 		// A lease taken after a removal holds nothing of it; one taken before holds until its connection closes
-		free_before = FreeExtents(writer);
+		free_before = FreeBlocks(writer);
 		{
 			Client gone(socket, argv[1]);
 			gone.MakeIndex();
 			writer.Remove("index/b");
-			CHECK(FreeExtents(writer) == free_before);
+			CHECK(FreeBlocks(writer) == free_before);
 			reader.MakeIndex();
 		}
 		bool returned = false;
 		for (int i = 0; i < 100 && !returned; i++) {
-			returned = FreeExtents(writer) == free_before + 1;
+			returned = FreeBlocks(writer) == free_before + 1;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
 		CHECK(returned);

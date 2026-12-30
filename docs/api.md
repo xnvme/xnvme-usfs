@@ -149,7 +149,8 @@ struct xnvme_usfs_info {
 
 `xnvme_usfs_info()` fills this struct with the state of the pool in its
 server: the layout version of the pool's superblocks, the number of members,
-the extent size in bytes, the generation of the last table the server wrote,
+`extent_size`, the size in bytes of the blocks in which the pool allocates
+space, the generation of the last table the server wrote,
 and the number of files, both committed and uncommitted.
 
 ```c
@@ -166,7 +167,8 @@ struct xnvme_usfs_cache {
 cache in bytes and `page` the size of one of its pages, both 0 when the server
 has no cache. `fill_max` is the server's `--cache-fill-max`: a read of more
 bytes does not fill the cache, and with 0 every read fills it. `hits` and `misses` count the reads of this process through the
-cache, in pieces: a piece is the part of a read within one extent. `hits`
+cache, in pieces: a piece is the part of a read that is one range of
+a member. `hits`
 counts the pieces that the cache held whole, and `misses` the pieces that the
 library read from the drive.
 
@@ -193,8 +195,8 @@ struct xnvme_usfs_member {
 ```
 
 `struct xnvme_usfs_member` is one member of the pool. `size` is the size of the
-member in bytes, `extents` is the number of its extents, and `free_extents`
-is the number of those extents that are free. `path` is the NUL-terminated
+member in bytes, `extents` is the number of blocks of `extent_size` bytes that it
+holds, and `free_extents` is the number of those that are free. `path` is the NUL-terminated
 name of the member as the superblock lists it.
 
 ## Errors
@@ -286,7 +288,7 @@ members written and `*remaining` to the number of members after those. With
 `max` 0, `*remaining` is the number of members from `offset` on, and
 `members` may be `NULL`. The members of a pool do not change while the pool
 is served, so `xnvme_usfs_members()` has no `version` argument as
-`xnvme_usfs_list()` has. `free_extents` is the number of extents of the member
+`xnvme_usfs_list()` has. `free_extents` is the number of blocks of the member
 that are not allocated to a file and that the server can lease.
 
 ### xnvme_usfs_block_size()
@@ -409,7 +411,7 @@ Removes the file `name`. The call fails with `-EBUSY` when another session
 has the file open, with `-EISDIR` when `name` is a directory, and with
 `-ENOENT` when the file does not exist. A file that the session `s` has open
 stays open, and the process can still read and write it. The server frees
-the extents of the file when the process closes it.
+the blocks of the file when the process closes it.
 
 ### xnvme_usfs_rename()
 
@@ -458,7 +460,7 @@ Writes the appends that the file holds in memory, and frees `f` whether the
 write succeeds or fails. The call returns 0, or the negative errno of the
 write. Every request submitted on `f` must be done before the call. When the
 session closes its last open of the name, the library sends the request
-`CLOSE` with the size of the file, and the server frees the extents leased
+`CLOSE` with the size of the file, and the server frees the blocks leased
 past that size. `xnvme_usfs_close()` does not commit the file, so a file that
 was never committed is not in the pool's table after the close.
 
@@ -492,9 +494,9 @@ ssize_t xnvme_usfs_pwrite(struct xnvme_usfs_file *f, const void *buf, uint64_t n
 ```
 
 Writes the `nbytes` bytes of `buf` to the file at `offset`, and waits for
-the write to complete. The call leases the extents that the write needs from
+the write to complete. The call leases the blocks that the write needs from
 the server, and returns `nbytes`. A lease fails with `-ENOSPC` when the pool
-has too few free extents.
+has too few free blocks.
 
 Unless `XNVME_USFS_APPEND_BUFFER` is `0`, the library keeps an append that is
 shorter than one command in memory and sends no write command for it.
@@ -526,7 +528,7 @@ int xnvme_usfs_ftruncate(struct xnvme_usfs_file *f, uint64_t size);
 
 Writes the appends held in memory, and then sets the size of the file to
 `size` bytes. When `size` is smaller than the size of the file, the call
-discards the bytes past `size`, and the server frees the extents past `size`.
+discards the bytes past `size`, and the server frees the blocks past `size`.
 When `size` is larger, the bytes between the old size and `size` read as
 zeros. The new size is durable after the next `xnvme_usfs_fsync()`.
 
@@ -584,7 +586,7 @@ returns, so the caller may reuse `buf` when the call has returned.
 The library copies an append that does not start and end on block boundaries
 into a buffer of the file. The library writes that buffer to the drives
 before the call returns, unless the append is shorter than one command and
-`XNVME_USFS_APPEND_BUFFER` is not `0`. The call leases the extents that a write
+`XNVME_USFS_APPEND_BUFFER` is not `0`. The call leases the blocks that a write
 needs before it returns. When a request cannot be started, the request is
 done, and `xnvme_usfs_wait()` returns the error.
 
@@ -679,7 +681,7 @@ data directly into `dma`, and the library does not copy the bytes on the
 CPU. `dma` is memory from `xnvme_usfs_dma_alloc()` or the address range of a
 registered dma-buf. `offset` and `nbytes` must be multiples of
 `xnvme_usfs_block_size()`. The range must consist of blocks of the file that
-are stored on the drives, so it must not include a range without an extent
+are stored on the drives, so it must not include a range without blocks
 or appends held in memory. A request that does not meet these conditions
 fails with `-EINVAL`, and `xnvme_usfs_wait()` returns that error. When the file
 does not end on a block boundary, the part of the last block past the end of

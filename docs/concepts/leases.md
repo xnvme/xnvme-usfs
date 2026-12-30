@@ -8,7 +8,7 @@ SPDX-License-Identifier: CC-BY-4.0
 
 `xnvme usfs serve` keeps the pool's metadata in memory and is the only process
 that changes the metadata. A client keeps a copy of the map of each file it
-has open. The client extends the map by leasing extents from the server, and
+has open. The client extends the map by leasing blocks from the server, and
 makes the file's size and map durable by committing them. The server writes
 the committed state to member 0 as the pool's table.
 
@@ -34,24 +34,24 @@ sees one handle, and the handles in the process share one size and one map. An
 its options set `create` and `exclusive`, and truncates the shared file when
 they set `truncate`.
 
-## Leasing extents
+## Leasing blocks
 
-A write that ends past the last extent of the file's map sends the request
-`LEASE` for the missing extents, at most 4096 extents per request
-(`MAX_LEASE`), and appends the extents in the answer to the map. The server
-allocates the extents as [Extents and striping](extents.md) describes and
-appends them to its own copy of the map. The extents still hold the data of an
-earlier file; the library clears the parts of them that become part of the file
-without being written. The extents belong to the file until a truncate, a close
-or a removal removes them from the map. A lease does not expire.
+A write that ends past the last extent of the file sends the request `LEASE`
+with the number of missing blocks, and adds the ranges in the answer to its copy
+of the extents. The server allocates the blocks as
+[Extents and striping](extents.md) describes and adds them to its own copy. The
+blocks still hold the data of an earlier file; the library clears the parts of
+them that become part of the file without being written. The blocks belong to
+the file until a truncate, a close or a removal removes them. A lease does not
+expire.
 
-Extents leased below the size of the file, into a hole, are unsettled until the
+Blocks leased below the size of the file, into a hole, are unsettled until the
 client's next commit, or the close of its last handle on the file, because the
 client may exit before it has cleared them. The table, the index and the view
-omit the first unsettled extent of a file and those after it.
+omit the first unsettled block of a file and those after it.
 
 The server does not check what a client writes. Nothing prevents a client from
-writing to other extents; a correct client writes only to the extents of the
+writing to other blocks; a correct client writes only to the blocks of the
 files it has open.
 
 ## The three sizes of a file
@@ -117,8 +117,9 @@ commit, or when it is renamed.
 
 The table holds the pool's namespace and the files' maps as of one commit. The
 table contains every directory made with `MKDIR`, and every file in the table
-with its durable size and the extents the file has at the time of the write,
-including extents leased past the durable size and without the unsettled ones.
+with its durable size and the extents of the blocks that this size needs,
+without the unsettled ones. Blocks leased past the durable size are not in the
+table, so they are free after a crash.
 The server writes the whole table at every change that it commits. The server
 writes the table of generation `g` to table slot `g % 2` of member 0, flushes
 member 0, and only then records `g` as the generation written. The other slot
@@ -129,7 +130,7 @@ A table slot starts with a header of 64 bytes, little-endian:
 | Offset | Size | Field |
 |--|--|--|
 | 0 | 8 | The magic, `XNVMEMAP` |
-| 8 | 4 | The layout version, 2 |
+| 8 | 4 | The layout version, 3 |
 | 12 | 4 | The CRC-32 of the header, with this field zero, and of the payload |
 | 16 | 16 | The pool's UUID |
 | 32 | 8 | The generation |
@@ -138,9 +139,11 @@ A table slot starts with a header of 64 bytes, little-endian:
 The payload follows the header. The payload is a 32-bit count of entries, and
 then for each entry its kind (8 bits, 1 for a file and 2 for a directory), its
 name (a 32-bit length and the bytes), its size (64 bits) and its extents (a
-32-bit count and one 64-bit address per extent). The server writes the slot in
-whole 4 KiB blocks. When the table does not fit in a slot, the request that
-caused the write fails with `ENOSPC`.
+32-bit count, then the logical block, the physical block and the number of
+blocks of each, 64 bits each). The server writes the slot in units of 4 KiB. A
+slot has room for an extent for every block of the pool, so only names can fill
+it. A request that adds a name for which the slot has no room fails with
+`ENOSPC`.
 
 When the server starts, it reads both slots. A slot is valid when its magic,
 version, UUID and checksum are valid, and the server uses the valid slot with
@@ -153,7 +156,7 @@ its memory and the table on the drive then differ in what is committed.
 The following requests write the table: a `COMMIT` of a file that has a name,
 an `MKDIR` of a name not made with `MKDIR` before, an `RMDIR`, a `REMOVE` of a
 file in the table, and a `RENAME` to another name. A `LEASE` writes the table
-when too few extents are free and the table still names extents that a truncate
+when too few blocks are free and the table still names blocks that a truncate
 has removed. `TRUNCATE` and `CLOSE` do not write the table, and the server does
 not write the table when it stops.
 
@@ -162,23 +165,22 @@ not write the table when it stops.
 `xnvme_usfs_ftruncate()` first writes the appends that the file buffers in
 memory. When the new size is larger than the old size,
 `xnvme_usfs_ftruncate()` writes zeros from the old size to the new size, as
-far as the file's extents reach. When the new size is smaller, it writes
+far as the file's blocks reach. When the new size is smaller, it writes
 nothing: a later write past the new end writes zeros between the end and the
 range written. `xnvme_usfs_ftruncate()` then sends `TRUNCATE` and removes the
-extents past the new size from the client's map.
+blocks past the new size from the client's map.
 
-The server removes the same extents from its copy of the map, sets the size,
+The server removes the same blocks from its copy of the map, sets the size,
 and reduces the durable size to the new size when the durable size is larger.
 The table on the drive keeps the old size and the old extents until the next
 table write.
 
-## Freeing extents
+## Freeing blocks
 
-When the server removes an extent from a file that is in the table, the table
-on the drive may still contain the extent. The server keeps the extent
-allocated until it has written a table that does not contain the extent. An
-extent removed from a file that is not in the table is free immediately,
-unless a read lease delays the release; [Read leases](#read-leases) describes
+When the server removes a block from a file, the table on the drive may still
+contain the block. The server keeps the block allocated until it has written a
+table that does not contain it. A block that the table on the drive does not
+contain is free immediately, unless a read lease delays the release; [Read leases](#read-leases) describes
 that case.
 
 ## Close
@@ -186,7 +188,7 @@ that case.
 When a process closes its last handle on a file, `libxnvme-usfs` writes the
 appends that the file buffers in memory and sends `CLOSE` with the file's
 size. The server stores the size. When the connection has no handle left on
-the file, the server removes the extents past that size from the file's map,
+the file, the server removes the blocks past that size from the file,
 and the file has no owner. A close does not commit: the durable size and the
 table remain as the last commit left them.
 
@@ -195,8 +197,8 @@ table remain as the last commit left them.
 When a connection ends, the server closes each handle of the connection as
 `CLOSE` does, with the size that the server last received. A file whose client
 exits without closing it therefore keeps the size of its creation or of its
-last commit, truncate or close, and the server removes the extents past that
-size and the unsettled extents from the file's map.
+last commit, truncate or close, and the server removes the blocks past that
+size and the unsettled blocks from the file.
 
 A file that was never committed remains in the server's namespace after its
 client's connection ends, with the size that the server last received, and
@@ -206,7 +208,7 @@ the file is lost when the server stops or crashes.
 ## Removal and rename
 
 `REMOVE` removes the file's name from the namespace and writes the table when
-the file was in the table. The server frees the file's extents when no handle
+the file was in the table. The server frees the file's blocks when no handle
 is open on the file. A handle that a process still has on the removed file
 remains usable.
 
@@ -240,18 +242,20 @@ its own I/O to the drives. The answer to `INDEX` is an index of the pool. The
 index contains the following:
 
 * every file's name, the size that the server last received, and the extents
-  that this size needs, without the unsettled ones
+  of the blocks that this size needs, without the unsettled ones
 * every directory made with `MKDIR`
-* each member's name, its md chunk size, and its drives, each drive with the
+* each member's name, its md chunk size, its number of blocks, and its drives, each drive with the
   byte offset at which the member starts on the drive
 
-The answer also carries a lease and the version of the index.
+The answer also carries a lease and the version of the index. The reader
+calculates where a block is from the numbers of blocks of the members, as
+[Extents and striping](extents.md#from-a-block-to-a-member) describes.
 
-While the reader holds the lease, the server allocates no extent that the
-index may contain to another file. An extent that the server removes from a
-file while any read lease is held stays allocated. The server frees the extent
+While the reader holds the lease, the server allocates no block that the
+index may contain to another file. A block that the server removes from a
+file while any read lease is held stays allocated. The server frees the block
 at a `RELEASE` or at the end of a connection, once no remaining lease was
-taken at the index version at which the extent was removed, or at an earlier
+taken at the index version at which the block was removed, or at an earlier
 version.
 
 A reader sends `WATCH` with the lease, on the connection that took the lease.
@@ -261,7 +265,7 @@ the index stale. The changes are an `OPEN` that creates or truncates a file, a
 directory, and a `RENAME` to another name. The reader then requests a new
 index. `RELEASE` ends the lease. When an engine overwrites bytes in place, the
 reader reads the new bytes and the index does not become stale: a read lease
-protects the allocation of extents, not their contents.
+protects the allocation of blocks, not their contents.
 
 The C interface has no functions for read leases. `Client::MakeIndex()`,
 `Client::Watch()` and `Client::Release()` in `lib/protocol.hpp` send the three

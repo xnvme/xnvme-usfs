@@ -47,8 +47,8 @@ Actions, each a step of workflows/xnvme-usfs-perf.yaml:
            naming the perf.json of an earlier run, the tables give this run's figures relative to that run's
 
 The drive is xnvme_usfs.perf.member, by default the first of xnvme_usfs.guest.members; the runs overwrite it. The
-xnvme usfs rungs make their pool with extents of xnvme_usfs.perf.extent_size, by default EXTENT_SIZE, the default of
-mkfs, where the test harness otherwise makes pools of 1 MiB extents. The homi rung needs the HOMI server that
+xnvme usfs rungs make their pool with blocks of xnvme_usfs.perf.extent_size, by default EXTENT_SIZE, the default of
+mkfs. The homi rung needs the HOMI server that
 xnvme_usfs_homi starts, and the other rungs need it stopped.
 
 Retargetable: False
@@ -83,7 +83,7 @@ ROCKSDB_READS = 200_000
 ROCKSDB_CACHE = 64 << 20
 ROCKSDB_MEMORY = "512M"
 SYNCED_NUM = 2000
-EXTENT_SIZE = "64M"
+EXTENT_SIZE = "256K"
 TOP_PROCESSES = 8
 PROFILE_HZ = 499
 PROFILE_LINES = 20

@@ -93,9 +93,9 @@ public:
 	File(const File &) = delete;
 	File &operator=(const File &) = delete;
 
-	//! Starts 'r': splits its range at extent boundaries and starts every piece on its member's queue, so the pieces
-	//! of a range that spans members are in flight together. A write leases the extents it needs first. A hole, a range
-	//! of the file no extent backs, reads as zeros. Throws no Error; a failure completes 'r' with its errno.
+	//! Starts 'r': splits its range by where it lies on the members and starts every piece on its member's queue, so the
+	//! pieces of a range that spans members are in flight together. A write leases the blocks it needs first. A hole, a
+	//! range of the file past its last block, reads as zeros. Throws no Error; a failure completes 'r' with its errno.
 	void Submit(Request &r);
 	//! Submit and Wait, for callers without anything to overlap. Reads return the bytes read, fewer at the end of
 	//! the file; both throw on failure. 'uncached' is Request::uncached.
@@ -111,11 +111,11 @@ public:
 	//! The name the file has now: Session::Rename changes it, on whichever thread renames.
 	std::string Name();
 
-	//! A range of the file within one extent, or a hole past the last.
+	//! A range of the file that is one range of a member, or a hole past the last block.
 	struct Piece {
-		ExtentAddr extent;
 		bool hole;
-		uint64_t within;
+		uint32_t index; //!< Of the member in the pool
+		uint64_t at;    //!< The offset on the member
 		uint64_t nbytes;
 		//! What Begin has left to transfer: 'left' bytes between 'buf' and 'where' on 'member'; none for a hole, or for
 		//! a piece read from the cache.
@@ -133,10 +133,10 @@ private:
 	void Modify();
 	//! What the server has for the file, with the size in this process; the next write gives the file a new version.
 	xnvme_usfs::Stat StatOpen();
-	//! Leases extents up to 'end', and zeroes the part of the new extents below 'size', which a truncate grew the file
-	//! to: a leased extent holds what an earlier file wrote. Called under 'lock'.
+	//! Leases blocks up to 'end', and zeroes the part of the new blocks below 'size', which a truncate grew the file
+	//! to: a leased block holds what an earlier file wrote. Called under 'lock'.
 	void LeaseTo(uint64_t end);
-	//! Writes zeros over the bytes from 'from' to 'to' that lie in the file's extents, and waits for the writes; the
+	//! Writes zeros over the bytes from 'from' to 'to' that lie in the file's blocks, and waits for the writes; the
 	//! whole blocks with Write Zeroes where the controller has it. Called under 'lock'.
 	void ZeroRange(uint64_t from, uint64_t to);
 	//! Whether an append of 'nbytes' stays in the stage until a sync instead of being written at once: unless
@@ -151,7 +151,7 @@ private:
 	//! Writes what the stage holds as whole blocks, synchronously, so two appends to one block can never complete out
 	//! of order, then keeps the block holding the new end. Called under 'lock'.
 	void WriteStage();
-	//! Splits a range at extent boundaries. Called under 'lock'.
+	//! Splits a range where it goes on elsewhere on the members. Called under 'lock'.
 	std::vector<Piece> Pieces(uint64_t nbytes, uint64_t offset);
 	//! Reads piece 'p' of 'r' into 'out' from the pool's cache where it holds all of the piece's pages, else has
 	//! Begin read it from the drive, and with 'fill' has it read the pages whole and adds a Fill to 'r'.
@@ -159,7 +159,7 @@ private:
 	//! Marks all of the piece for Begin to transfer, and adds its member to the request's.
 	void Transfer(Request &r, Piece &p);
 	//! Starts the transfers of the pieces. Over several members, each gets one command in turn: starting a command
-	//! waits while the member's queue is full, so a whole extent at a time would leave the other members idle.
+	//! waits while the member's queue is full, so a whole piece at a time would leave the other members idle.
 	void Begin(Request &r, std::vector<Piece> &pieces);
 
 	friend class Session;
@@ -170,8 +170,8 @@ private:
 	//! Under 'lock'; Name() is for where it is not held.
 	std::string name;
 	uint64_t size;
-	std::vector<ExtentAddr> extents;
-	//! How many of 'extents' hold zeros or data below 'size'; LeaseTo zeroes the others. Under 'lock'.
+	Extents extents;
+	//! How many of the file's blocks hold zeros or data below 'size'; LeaseTo zeroes the others. Under 'lock'.
 	uint64_t zeroed;
 	//! Whether a sync has something to commit. The first one does, since what an earlier handle wrote and closed
 	//! without a sync is not committed. Under 'lock'.
@@ -213,46 +213,45 @@ public:
 	void Rmdir(const std::string &directory);
 	void Rename(const std::string &from, const std::string &to);
 
-	Member &MemberOf(ExtentAddr extent) {
-		return *members[ExtentMember(extent)];
+	Member &MemberAt(uint32_t index) {
+		return *members[index];
 	}
 	//! The member whose AllocDma serves the session's buffers: HOMI keeps one heap for all the members it serves.
 	Member &DmaMember() {
 		return *members[0];
 	}
-	uint64_t OffsetOf(ExtentAddr extent, uint64_t within) const {
-		return client.Pool().data_offset + ExtentIndex(extent) * extent_size + within;
-	}
 	void SyncMembers();
-	//! Calls 'write', which writes 'nbytes' at 'within' of extent 'e' and returns once the write has completed,
+	//! Calls 'write', which writes 'nbytes' at 'at' of member 'index' and returns once the write has completed,
 	//! dropping the range from the pool's cache before and after it.
 	template <class F>
-	void Overwrite(ExtentAddr e, uint64_t within, uint64_t nbytes, F write) {
+	void Overwrite(uint32_t index, uint64_t at, uint64_t nbytes, F write) {
 		if (!cache) {
 			return write();
 		}
-		auto where = OffsetOf(e, within);
-		cache->Drop(ExtentMember(e), where, nbytes);
+		cache->Drop(index, at, nbytes);
 		try {
 			write();
 		} catch (...) {
-			cache->Drop(ExtentMember(e), where, nbytes);
+			cache->Drop(index, at, nbytes);
 			throw;
 		}
-		cache->Drop(ExtentMember(e), where, nbytes);
+		cache->Drop(index, at, nbytes);
 	}
 
 	std::string pool;
 	std::string socket_path;
 	Client client;
-	uint64_t extent_size;
-	uint32_t block_size = 0;
+	Geometry geometry;
+	//! The block in which the pool allocates space
+	uint64_t block_size;
+	//! The largest logical block of the members, in whole numbers of which a direct read is
+	uint32_t lba_size = 0;
 	//! True unless XNVME_USFS_APPEND_BUFFER is 0: files hold appends in memory until a sync, up to one command.
 	bool buffer_appends = true;
 	//! The pool's cache, where its server has one.
 	std::unique_ptr<Cache> cache;
-	//! The pieces of reads, each the part of a read within one extent, that this process read from the cache and
-	//! from the drive through it.
+	//! The pieces of reads, each the part of a read that is one range of a member, that this process read from the
+	//! cache and from the drive through it.
 	std::atomic<uint64_t> cache_hits {0};
 	std::atomic<uint64_t> cache_misses {0};
 

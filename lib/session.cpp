@@ -21,7 +21,7 @@ namespace xnvme_usfs {
 
 File::File(std::shared_ptr<Session> session_p, std::string name_p, Opened opened)
     : session(std::move(session_p)), handle(opened.handle), name(std::move(name_p)), size(opened.size),
-      extents(std::move(opened.extents)), zeroed(extents.size()), modified(opened.modified) {
+      extents(std::move(opened.extents)), zeroed(Blocks(extents)), modified(opened.modified) {
 }
 
 File::~File() {
@@ -49,15 +49,32 @@ uint64_t File::Size() {
 	return size + Pending();
 }
 
+//! The bytes of a range that ZeroRange splits into pieces at a time
+static constexpr uint64_t ZERO_WINDOW = 1ULL << 30;
+
 std::vector<File::Piece> File::Pieces(uint64_t nbytes, uint64_t offset) {
 	std::vector<Piece> pieces;
-	auto es = session->extent_size;
+	auto bs = session->block_size;
+	auto e = Find(extents, offset / bs);
 	while (nbytes > 0) {
-		uint64_t index = offset / es;
-		uint64_t within = offset % es;
-		uint64_t n = std::min(nbytes, es - within);
-		bool hole = index >= extents.size();
-		pieces.push_back({hole ? 0 : extents[index], hole, within, n, nullptr, nullptr, 0, 0});
+		uint64_t block = offset / bs;
+		uint64_t within = offset % bs;
+		if (e && block == e->logical + e->count) {
+			e = e == &extents.back() ? nullptr : e + 1;
+		}
+		if (!e) {
+			pieces.push_back({true, 0, 0, nbytes, nullptr, nullptr, 0, 0});
+			break;
+		}
+		uint64_t n = std::min(nbytes, bs - within);
+		auto place = session->geometry.Locate(e->physical + (block - e->logical));
+		uint64_t at = session->client.Pool().data_offset + place.index * bs + within;
+		// The blocks of a pool of one member, or of a zone of one, follow each other on it
+		if (!pieces.empty() && pieces.back().index == place.member && pieces.back().at + pieces.back().nbytes == at) {
+			pieces.back().nbytes += n;
+		} else {
+			pieces.push_back({false, place.member, at, n, nullptr, nullptr, 0, 0});
+		}
 		offset += n;
 		nbytes -= n;
 	}
@@ -129,7 +146,7 @@ void File::Start(Request &r) {
 		// Whether 'lock' is kept until the writes are started
 		bool keep = false;
 		{
-			uint64_t bs = session->block_size;
+			uint64_t bs = session->lba_size;
 			if (r.op == Io::WRITE && !r.direct && r.nbytes) {
 				Modify();
 				writing++;
@@ -211,10 +228,10 @@ void File::Start(Request &r) {
 				ReadCached(r, p, bytes + at, r.cache->Fills(r.nbytes));
 			} else {
 				p.buf = bytes + at;
-				p.where = session->OffsetOf(p.extent, p.within);
+				p.where = p.at;
 				if (r.op == Io::WRITE && r.cache) {
-					r.cache->Drop(ExtentMember(p.extent), p.where, p.nbytes);
-					r.written.push_back({ExtentMember(p.extent), p.where, p.nbytes});
+					r.cache->Drop(p.index, p.at, p.nbytes);
+					r.written.push_back({p.index, p.at, p.nbytes});
 				}
 				Transfer(r, p);
 			}
@@ -244,8 +261,8 @@ void File::Start(Request &r) {
 void File::ReadCached(Request &r, Piece &p, uint8_t *out, bool fill) {
 	auto &cache = *session->cache;
 	uint64_t page = cache.Page();
-	uint32_t member = ExtentMember(p.extent);
-	uint64_t where = session->OffsetOf(p.extent, p.within);
+	uint32_t member = p.index;
+	uint64_t where = p.at;
 	uint64_t lo = where / page * page;
 	uint64_t hi = (where + p.nbytes + page - 1) / page * page;
 	std::vector<uint64_t> tokens((hi - lo) / page);
@@ -296,7 +313,7 @@ void File::ReadCached(Request &r, Piece &p, uint8_t *out, bool fill) {
 }
 
 void File::Transfer(Request &r, Piece &p) {
-	p.member = &session->MemberOf(p.extent);
+	p.member = &session->MemberAt(p.index);
 	p.left = p.nbytes;
 	if (std::find(r.members.begin(), r.members.end(), p.member) == r.members.end()) {
 		r.members.push_back(p.member);
@@ -364,25 +381,20 @@ Stat File::StatOpen() {
 }
 
 void File::LeaseTo(uint64_t end) {
-	uint64_t need = (end + session->extent_size - 1) / session->extent_size;
-	std::exception_ptr failure;
-	try {
-		while (extents.size() < need) {
-			auto count = std::min<uint64_t>(need - extents.size(), MAX_LEASE);
-			auto got = session->client.Lease(handle, uint32_t(count));
-			extents.insert(extents.end(), got.begin(), got.end());
+	uint64_t need = (end + session->block_size - 1) / session->block_size;
+	uint64_t have = Blocks(extents);
+	if (need > have) {
+		for (auto &range : session->client.Lease(handle, need - have)) {
+			Append(extents, range);
 		}
-	} catch (Error &) {
-		// The extents leased before the failure stay the file's
-		failure = std::current_exception();
 	}
-	if (extents.size() > zeroed) {
-		uint64_t kept = zeroed * session->extent_size;
+	if (Blocks(extents) > zeroed) {
+		uint64_t kept = zeroed * session->block_size;
 		try {
 			ZeroRange(kept, size);
 		} catch (Error &) {
-			// The range has no data yet. Given back, its extents read as zeros again and not as an earlier file
-			extents.resize(zeroed);
+			// The range has no data yet. Given back, its blocks read as zeros again and not as an earlier file
+			Cut(extents, zeroed);
 			session->client.Truncate(handle, kept);
 			session->client.Truncate(handle, size);
 			// The first of the two lowered the size that the next table has for the file, whoever has it written
@@ -391,19 +403,16 @@ void File::LeaseTo(uint64_t end) {
 			session->client.Commit(handle, size);
 			throw;
 		}
-		zeroed = extents.size();
-	}
-	if (failure) {
-		std::rethrow_exception(failure);
+		zeroed = Blocks(extents);
 	}
 }
 
 void File::ZeroRange(uint64_t from, uint64_t to) {
-	to = std::min(to, uint64_t(extents.size()) * session->extent_size);
+	to = std::min(to, Blocks(extents) * session->block_size);
 	if (from >= to) {
 		return;
 	}
-	uint64_t bs = session->block_size;
+	uint64_t bs = session->lba_size;
 	uint64_t head = std::min((from + bs - 1) / bs * bs, to);
 	uint64_t tail = std::max(to / bs * bs, head);
 	// A part of a block is written as bytes, which keeps the rest of the block
@@ -411,19 +420,36 @@ void File::ZeroRange(uint64_t from, uint64_t to) {
 		std::vector<uint8_t> zeros(end - at, 0);
 		for (auto &p : Pieces(end - at, at)) {
 			session->client.RequireServer();
-			session->Overwrite(p.extent, p.within, p.nbytes, [&]() {
-				session->MemberOf(p.extent).Write(zeros.data(), p.nbytes, session->OffsetOf(p.extent, p.within));
-			});
+			session->Overwrite(p.index, p.at, p.nbytes,
+			                   [&]() { session->MemberAt(p.index).Write(zeros.data(), p.nbytes, p.at); });
 		}
 	};
 	if (head > from) {
 		bytes(from, head);
 	}
-	for (auto &p : Pieces(tail - head, head)) {
+	auto zero = [&](const Piece &p) {
 		session->client.RequireServer();
-		session->Overwrite(p.extent, p.within, p.nbytes, [&]() {
-			session->MemberOf(p.extent).Zero(session->OffsetOf(p.extent, p.within), p.nbytes);
-		});
+		session->Overwrite(p.index, p.at, p.nbytes, [&]() { session->MemberAt(p.index).Zero(p.at, p.nbytes); });
+	};
+	// The blocks that a striped range has on one member follow each other there, and are zeroed as one range
+	while (head < tail) {
+		uint64_t n = std::min(tail - head, ZERO_WINDOW);
+		std::vector<Piece> runs;
+		for (auto &p : Pieces(n, head)) {
+			auto run = std::find_if(runs.begin(), runs.end(), [&](const Piece &r) { return r.index == p.index; });
+			if (run == runs.end()) {
+				runs.push_back(p);
+			} else if (run->at + run->nbytes == p.at) {
+				run->nbytes += p.nbytes;
+			} else {
+				zero(*run);
+				*run = p;
+			}
+		}
+		for (auto &run : runs) {
+			zero(run);
+		}
+		head += n;
 	}
 	if (to > tail) {
 		bytes(tail, to);
@@ -442,7 +468,7 @@ void File::LoadStage() {
 	if (stage_at != NO_STAGE) {
 		return;
 	}
-	uint64_t bs = session->block_size;
+	uint64_t bs = session->lba_size;
 	if (!stage) {
 		auto &m = session->DmaMember();
 		stage_nbytes = std::max<uint64_t>(m.CommandBytes() / bs * bs, bs);
@@ -453,12 +479,12 @@ void File::LoadStage() {
 	memset(stage, 0, stage_nbytes);
 	// Only a block holding bytes of the file is read, and not one a truncate grew the file to. Past the end the drive
 	// may hold what an earlier file wrote, so the stage holds zeros there instead.
-	if (head && start / session->extent_size < extents.size()) {
-		auto e = extents[start / session->extent_size];
-		auto &m = session->MemberOf(e);
+	if (head && start / session->block_size < Blocks(extents)) {
+		auto piece = Pieces(bs, start).front();
+		auto &m = session->MemberAt(piece.index);
 		Completion c;
 		c.outstanding = 1;
-		m.BeginReadDirect(stage, bs, session->OffsetOf(e, start % session->extent_size), &c);
+		m.BeginReadDirect(stage, bs, piece.at, &c);
 		c.outstanding--;
 		struct Tail {
 			Member *m;
@@ -499,7 +525,7 @@ void File::WriteStage() {
 		return;
 	}
 	session->client.RequireServer();
-	uint64_t bs = session->block_size;
+	uint64_t bs = session->lba_size;
 	uint64_t padded = (stage_fill + bs - 1) / bs * bs;
 	LeaseTo(stage_at + padded);
 	Completion c;
@@ -511,18 +537,18 @@ void File::WriteStage() {
 	auto drop = [&]() {
 		for (auto &p : pieces) {
 			if (session->cache) {
-				session->cache->Drop(ExtentMember(p.extent), session->OffsetOf(p.extent, p.within), p.nbytes);
+				session->cache->Drop(p.index, p.at, p.nbytes);
 			}
 		}
 	};
 	drop();
 	try {
 		for (auto &p : pieces) {
-			auto &m = session->MemberOf(p.extent);
+			auto &m = session->MemberAt(p.index);
 			if (std::find(used.begin(), used.end(), &m) == used.end()) {
 				used.push_back(&m);
 			}
-			m.BeginWriteDirect(stage + at, p.nbytes, session->OffsetOf(p.extent, p.within), &c);
+			m.BeginWriteDirect(stage + at, p.nbytes, p.at, &c);
 			at += p.nbytes;
 		}
 	} catch (Error &) {
@@ -652,27 +678,26 @@ void File::Truncate(uint64_t new_size) {
 	WriteStage();
 	// The bytes past a smaller size may stay as they are: a later write past the end or a larger size zeroes them.
 	// The bytes up to a larger size read as zeros.
-	auto es = session->extent_size;
+	auto bs = session->block_size;
 	if (new_size > size) {
 		ZeroRange(size, new_size);
 	}
 	session->client.Truncate(handle, new_size);
 	stage_at = NO_STAGE;
-	auto keep = (new_size + es - 1) / es;
-	if (extents.size() > keep) {
-		extents.resize(keep);
-		zeroed = std::min<uint64_t>(zeroed, keep);
-	}
+	auto keep = (new_size + bs - 1) / bs;
+	Cut(extents, keep);
+	zeroed = std::min(zeroed, keep);
 	size = new_size;
 	dirty = true;
 }
 
 Session::Session(const std::string &pool_p, const std::string &socket_path_p, const Access &access)
     : pool(pool_p), socket_path(socket_path_p), client(socket_path_p, pool_p) {
-	extent_size = client.Pool().extent_size;
+	block_size = client.Pool().block_size;
+	geometry = Geometry(client.Pool().blocks);
 	for (auto &m : client.Pool().members) {
 		members.push_back(std::unique_ptr<Member>(new Member(m, access)));
-		block_size = std::max(block_size, members.back()->BlockSize());
+		lba_size = std::max(lba_size, members.back()->BlockSize());
 	}
 	if (client.Pool().cache_fd >= 0) {
 		cache.reset(new Cache(client.Pool().cache_fd));

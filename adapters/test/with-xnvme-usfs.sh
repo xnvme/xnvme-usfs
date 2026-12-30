@@ -7,7 +7,7 @@
 # fails if the command fails or the server did not survive it. The pool is the controllers in XNVME_USFS_MEMBER,
 # space-separated, which are overwritten, held by the HOMI server XNVME_USFS_HOMI_ID; or with XNVME_USFS_BACKEND set to
 # one of the kernel's, the namespaces' block or character devices, and no HOMI. XNVME names the xnvme program, else
-# the one in PATH. XNVME_USFS_EXTENT_SIZE is the pool's extent size, as mkfs takes it, 1M by default.
+# the one in PATH. XNVME_USFS_EXTENT_SIZE is the pool's block size, as mkfs takes it, by default the one of mkfs, 256K.
 # XNVME_USFS_CACHE_SIZE, where set, is the size of the cache the server keeps for its clients, as serve's --cache-size
 # takes it, and XNVME_USFS_CACHE_FILL_MAX the size of a read above which the read does not fill the cache, as
 # --cache-fill-max takes it.
@@ -30,7 +30,7 @@ if [ -n "${XNVME_USFS_HOMI_ID:-}" ]; then
 fi
 members=""
 for m in $XNVME_USFS_MEMBER; do members="$members --member $m"; done
-"$XNVME" usfs mkfs --pool ci $members $access --extent-size "${XNVME_USFS_EXTENT_SIZE:-1M}" --overwrite >/dev/null
+"$XNVME" usfs mkfs --pool ci $members $access --extent-size "${XNVME_USFS_EXTENT_SIZE:-256K}" --overwrite >/dev/null
 # The front end execs the server, so the pid is the server's
 "$XNVME" usfs serve --pool ci $members $access --socket "$work/ci.sock" \
 	${XNVME_USFS_CACHE_SIZE:+--cache-size "$XNVME_USFS_CACHE_SIZE"} \
