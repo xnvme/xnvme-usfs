@@ -66,6 +66,7 @@ In(struct xnvme_usfs_session *s, const char *local, const char *name, char *buf)
 	struct failure fail = {0};
 	struct xnvme_usfs_file *f = NULL;
 	uint64_t at = 0;
+	ssize_t n;
 	int err;
 	int fd;
 
@@ -74,30 +75,34 @@ In(struct xnvme_usfs_session *s, const char *local, const char *name, char *buf)
 		failed(&fail, errno);
 		return report(local, &fail);
 	}
+	// Before the open below truncates the file, since a local file that cannot be read has nothing to replace it
+	n = read(fd, buf, CHUNK);
+	if (n < 0) {
+		failed(&fail, errno);
+		close(fd);
+		return report(local, &fail);
+	}
 	err = xnvme_usfs_open(s, name, &(struct xnvme_usfs_open_opts){.create = 1, .truncate = 1}, &f);
 	if (err) {
 		close(fd);
 		failed_fs(&fail, -err);
 		return report(name, &fail);
 	}
-	while (!fail.err) {
-		ssize_t n = read(fd, buf, CHUNK);
-		ssize_t w;
+	while (!fail.err && n > 0) {
+		ssize_t w = xnvme_usfs_pwrite(f, buf, (uint64_t)n, at);
 
+		if (w < 0) {
+			failed_fs(&fail, (int)-w);
+			break;
+		}
+		at += (uint64_t)n;
+		n = read(fd, buf, CHUNK);
 		if (n < 0) {
 			failed(&fail, errno);
 			close(fd);
 			xnvme_usfs_close(f);
 			return report(local, &fail);
 		}
-		if (n == 0) {
-			break;
-		}
-		w = xnvme_usfs_pwrite(f, buf, (uint64_t)n, at);
-		if (w < 0) {
-			failed_fs(&fail, (int)-w);
-		}
-		at += (uint64_t)n;
 	}
 	close(fd);
 	if (!fail.err) {
