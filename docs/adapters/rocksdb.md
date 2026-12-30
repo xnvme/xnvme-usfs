@@ -35,10 +35,11 @@ for the pool that the URI names:
 
 The file system makes its session at the first call that needs one, so
 constructing a file system sends no request to the pool's server. It makes a
-new session when the connection has failed. The socket directory and the
-HOMI id come from `XNVME_USFS_SOCKET_DIR` and `XNVME_USFS_HOMI_ID`. The plugin
-passes an empty backend, for which `libxnvme-usfs` uses `XNVME_USFS_BACKEND`, else
-`upcie`:
+new session when the connection has failed, but not while RocksDB holds a lock
+file: every call fails until RocksDB has released the lock. The socket
+directory and the HOMI id come from `XNVME_USFS_SOCKET_DIR` and
+`XNVME_USFS_HOMI_ID`. The plugin passes an empty backend, for which
+`libxnvme-usfs` uses `XNVME_USFS_BACKEND`, else `upcie`:
 
 ```{literalinclude} ../../adapters/rocksdb/xnvme_usfs_rocksdb.cc
 :language: c++
@@ -139,11 +140,11 @@ API as follows:
 | RocksDB | C API |
 |--|--|
 | `CreateDir()`, `CreateDirIfMissing()` | `xnvme_usfs_mkdir()` |
-| `DeleteDir()` | `xnvme_usfs_rmdir()` |
+| `DeleteDir()` | `xnvme_usfs_list()`, and `xnvme_usfs_rmdir()` when the directory is empty |
 | `DeleteFile()` | `xnvme_usfs_remove()` |
 | `RenameFile()` | `xnvme_usfs_rename()` |
 | `FileExists()`, `GetFileSize()`, `IsDirectory()` | `xnvme_usfs_stat()` |
 
-The pool stores no times, so the plugin reports the modification time 0 for
-every file. `GetTestDirectory()` returns `TEST_TMPDIR`, else `/tmp`, as
-RocksDB's POSIX file system does.
+The pool stores no times, so the plugin reports the current time as the
+modification time of every file. `GetTestDirectory()` returns `TEST_TMPDIR`,
+else `/tmp`, as RocksDB's POSIX file system does.

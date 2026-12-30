@@ -39,10 +39,16 @@ they set `truncate`.
 A write that ends past the last extent of the file's map sends the request
 `LEASE` for the missing extents, at most 4096 extents per request
 (`MAX_LEASE`), and appends the extents in the answer to the map. The server
-allocates the extents as [Extents and striping](extents.md) describes, clears
-them, and appends them to its own copy of the map. The extents belong to the
-file until a truncate, a close or a removal removes them from the map. A lease
-does not expire.
+allocates the extents as [Extents and striping](extents.md) describes and
+appends them to its own copy of the map. The extents still hold the data of an
+earlier file; the library clears the parts of them that become part of the file
+without being written. The extents belong to the file until a truncate, a close
+or a removal removes them from the map. A lease does not expire.
+
+Extents leased below the size of the file, into a hole, are unsettled until the
+client's next commit, or the close of its last handle on the file, because the
+client may exit before it has cleared them. The table, the index and the view
+omit the first unsettled extent of a file and those after it.
 
 The server does not check what a client writes. Nothing prevents a client from
 writing to other extents; a correct client writes only to the extents of the
@@ -111,12 +117,12 @@ commit, or when it is renamed.
 
 The table holds the pool's namespace and the files' maps as of one commit. The
 table contains every directory made with `MKDIR`, and every file in the table
-with its durable size and all the extents the file has at the time of the
-write, including extents leased past the durable size. The server writes the
-whole table at every change that it commits. The server writes the table of
-generation `g` to table slot `g % 2` of member 0, flushes member 0, and only
-then records `g` as the generation written. The other slot still holds the
-previous table.
+with its durable size and the extents the file has at the time of the write,
+including extents leased past the durable size and without the unsettled ones.
+The server writes the whole table at every change that it commits. The server
+writes the table of generation `g` to table slot `g % 2` of member 0, flushes
+member 0, and only then records `g` as the generation written. The other slot
+still holds the previous table.
 
 A table slot starts with a header of 64 bytes, little-endian:
 
@@ -146,8 +152,10 @@ its memory and the table on the drive then differ in what is committed.
 
 The following requests write the table: a `COMMIT` of a file that has a name,
 an `MKDIR` of a name not made with `MKDIR` before, an `RMDIR`, a `REMOVE` of a
-file in the table, and a `RENAME` to another name. `TRUNCATE` and `CLOSE` do
-not write the table, and the server does not write the table when it stops.
+file in the table, and a `RENAME` to another name. A `LEASE` writes the table
+when too few extents are free and the table still names extents that a truncate
+has removed. `TRUNCATE` and `CLOSE` do not write the table, and the server does
+not write the table when it stops.
 
 ## Truncate
 
@@ -188,7 +196,7 @@ When a connection ends, the server closes each handle of the connection as
 `CLOSE` does, with the size that the server last received. A file whose client
 exits without closing it therefore keeps the size of its creation or of its
 last commit, truncate or close, and the server removes the extents past that
-size from the file's map.
+size and the unsettled extents from the file's map.
 
 A file that was never committed remains in the server's namespace after its
 client's connection ends, with the size that the server last received, and
@@ -232,7 +240,7 @@ its own I/O to the drives. The answer to `INDEX` is an index of the pool. The
 index contains the following:
 
 * every file's name, the size that the server last received, and the extents
-  that this size needs
+  that this size needs, without the unsettled ones
 * every directory made with `MKDIR`
 * each member's name, its md chunk size, and its drives, each drive with the
   byte offset at which the member starts on the drive

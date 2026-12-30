@@ -22,10 +22,13 @@ causes. A request therefore waits for the request before it.
 
 Before the server opens the pool, it takes an exclusive `flock()` lock for
 every drive of every member. The lock file is `/run/lock/xnvme-usfs-NAME.lock`,
-where `NAME` is the drive's name with each `/` replaced by `-`. The start
-fails with `EBUSY` when another `xnvme usfs serve` or `xnvme usfs mkfs` has the
-lock of a drive, and with `EINVAL` when a drive is named twice.
-`xnvme usfs mkfs` takes the same locks; `xnvme usfs info` takes none.
+where `NAME` is the drive's name with each `/` replaced by `-`. Every path of a
+drive, such as a link or the character device of its namespace, has the lock of
+the one name. For a member on a partition, the server takes the drive's lock
+shared and a lock named `NAME-pN` exclusive. The start fails with `EBUSY` when
+another `xnvme usfs serve` or `xnvme usfs mkfs` has the lock of a drive, and
+with `EINVAL` when a drive is named twice. `xnvme usfs mkfs` takes the same
+locks; `xnvme usfs info` takes none.
 
 The socket is `/run/xnvme-usfs/POOL.sock` unless `--socket` names another path.
 The server creates the socket's directory when the directory does not exist,

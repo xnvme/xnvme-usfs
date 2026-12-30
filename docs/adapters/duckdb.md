@@ -114,9 +114,9 @@ returns without waiting:
 :end-before: void Reap(bool wait) {
 ```
 
-`Start()` submits the write and never throws. A write that could not be
-started is marked as done with its errno, and the errno is reported when the
-write is reaped.
+`Start()` submits the write and never throws. A write that could not be started
+is marked as done with its errno, and `WriteBehind()` then throws an
+`IOException`.
 
 ```{literalinclude} ../../adapters/src/write_behind.cpp
 :language: c++
@@ -126,11 +126,12 @@ write is reaped.
 
 An open, and every positional read and write, first reaps the writes behind
 that the calling thread started, with `xnvme_usfs_poll()`. A sync, and a
-truncate of a temporary file, wait for those writes. A write behind that
-failed fails the operation that reaps it with an `IOException`. Only the
-thread that submitted a write can poll it, so a thread that exits first waits
-for its writes. A write that must be written again at that point is left for
-the next thread that reaps.
+truncate of a temporary file, wait for those writes. When a write behind has
+failed, the extension records its range, and every read of that range fails
+with an `IOException` until the range is written again. Only the thread that
+submitted a write can poll it, so a thread that exits first waits for its
+writes. A write that must be written again at that point is left for the next
+thread that reaps.
 
 DuckDB may reuse a block of a temporary file while the write that held the
 block is in flight, and the drive may complete two writes to one range in
