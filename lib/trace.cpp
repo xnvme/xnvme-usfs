@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "trace.hpp"
+#include "layout.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -46,7 +47,8 @@ void TraceOp(const char *op, const std::string &name, uint64_t offset, uint64_t 
 		return;
 	}
 	double at = std::chrono::duration<double>(std::chrono::steady_clock::now() - t.began).count();
-	char line[512];
+	// A rename has two names
+	char line[2 * MAX_FILE_NAME + 256];
 	int n = snprintf(line, sizeof(line), "%.6f %d %ld %s %s %llu %llu\n", at, int(getpid()), long(syscall(SYS_gettid)),
 	                 op, name.empty() ? "/" : name.c_str(), (unsigned long long)offset, (unsigned long long)nbytes);
 	if (n > 0) {
