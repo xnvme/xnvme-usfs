@@ -20,8 +20,8 @@ design names and the code does not implement.
    on raw NVMe through DuckDB's `FileSystem` interface, with no change to
    DuckDB.
 2. The drives run at their bandwidth: each thread has a deep asynchronous
-   queue on each drive, spill writes are written behind, and the submission
-   path takes no lock.
+   queue on each drive, spill writes are written behind, and threads share
+   a queue only when the drive has none left.
 3. A pool has several drives from the start. Extents are striped across the
    drives, so that bandwidth grows with the number of drives.
 4. A block can be read into memory other than host memory. A read can
@@ -113,7 +113,7 @@ number.
 `xnvme usfs serve --view /mnt/aisio/<pool>` mounts the pool read-only and lists
 its files: the databases, their write-ahead logs and their spill files. Each
 file has the size that `xnvme usfs serve` last received from the file's client,
-at a commit, a truncate or a close.
+at a commit, a truncate, an open with truncate or a close.
 
 A read in the view goes through the queues of `xnvme usfs serve`, while DuckDB
 does I/O on the same controller. The view opens files for direct I/O, so the
@@ -598,14 +598,14 @@ that the session opened, and files that are shared by every handle a process
 has on one name.
 
 The interface is asynchronous at its core. `File::Submit` starts a request, a
-read or a write of a range of a file. `File::Submit` splits the range at
-extent boundaries and starts every piece on the queue of its member, so a
-range that spans members has commands in flight on all of them, and then
-returns. The thread that submitted the request reaps it with `Poll`, which
-does not wait, or with `Wait`. The library has no background thread for I/O,
-and the queues take no lock. `File::Read` and `File::Write` are `Submit`
-followed by `Wait`. `libxnvme_usfs.h` offers the same interface to C, as
-POSIX-like calls that return a negative errno.
+read or a write of a range of a file. `File::Submit` splits the range at extent
+boundaries and starts every piece on the queue of its member, so a range that
+spans members has commands in flight on all of them, and then returns. The
+thread that submitted the request reaps it with `Poll`, which does not wait, or
+with `Wait`. The library has no background thread for I/O. Every submission and
+every poll takes the lock of its queue. `File::Read` and `File::Write` are
+`Submit` followed by `Wait`. `libxnvme_usfs.h` offers the same interface to C,
+as POSIX-like calls that return a negative errno.
 
 A member is driven with NVM read, write and flush commands in whole blocks. A
 write that covers a block in part reads the block, merges the bytes and
@@ -704,19 +704,24 @@ a pool of both controllers:
   spills.
 * DuckDB's storage tests
 * the test of the writes behind
+* the test of the C interface
+* the tests of `xnvme usfs serve`, which start and kill it, and of the FUSE view
 * `xnvme-usfs-bench` with `--verify`, as a correctness check
 * RocksDB's file system conformance tests, its basic database tests and
   `db_bench`, with `TEST_FS_URI=xnvme-usfs://ci`
 * a DuckDB and a RocksDB instance on one pool at the same time
+* a DuckDB instance with a database on each of two pools
+* a controller with fewer I/O queues than the test has threads
 * the trace: the step `test_trace` traces DuckDB through TPC-H at scale
   factor 1 and RocksDB through `db_bench`, and prints for each engine the
   operations it used, how many times, and the sizes of its reads and writes
 
 The workflow then binds the controllers to the kernel's nvme driver and runs
-the test of the writes behind, the benchmark, RocksDB's tests and the two
-engines on one pool again, through each kernel backend. The same targets run
-on any host with `XNVME_USFS_MEMBER` and `XNVME_USFS_HOMI_ID` set. They overwrite
-the controllers.
+the test of the writes behind, the benchmark, the test of the C interface,
+RocksDB's tests and the two engines on one pool again, through each kernel
+backend, and the tests of the server through `io_uring_direct`. The same
+targets run on any host with `XNVME_USFS_MEMBER` and `XNVME_USFS_HOMI_ID` set.
+They overwrite the controllers.
 
 The guest suites also run without GitHub.
 `cijoe/workflows/xnvme-usfs-build.yaml` with `configs/local.toml` builds the
@@ -730,7 +735,9 @@ The suites of the file system itself are `cijoe/tests/test_fs.py`. They cover
 a member's I/O, the C interface, the command line, the FUSE view, partitions,
 md sets, and a crash test that kills a writer, and in some rounds the server,
 at random points while records are synced. `cijoe/tests/test_fs.py` needs
-four controllers and root in the guest. No workflow and no CI job runs it.
+four controllers and root in the guest. No workflow and no CI job runs it. CI
+runs the test programs that need a server of their own, and a short test of the
+FUSE view, through `adapters/test/server.sh`.
 
 ## Build
 
@@ -758,8 +765,7 @@ The design names the following, and the code does not have them:
 * a wait mode that sleeps until the kernel wakes the thread on the kernel
   backends, which would be selected like `XNVME_USFS_POLL_MODE` and not by
   backend
-* queues shared between threads, or multiplexed by HOMI, to lift the limit on
-  the number of threads
+* queues multiplexed by HOMI
 * a scan process on an accelerator as a further HOMI client on the same
   controllers. `xnvme_usfs_register_dmabuf()` and `xnvme_usfs_submit_direct()`
   are the interface such a process would use; this repository has no such

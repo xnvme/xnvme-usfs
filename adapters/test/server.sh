@@ -1,0 +1,155 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: Simon A. F. Lund <os@safl.dk>
+#
+# SPDX-License-Identifier: MIT
+#
+# The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
+# as it was, the index, a lease that fails part of the way, a request over two members, a client whose server is killed, the trace of the C
+# interface's test, and the FUSE view, also after a server that was killed. Takes what with-xnvme-usfs.sh takes, with
+# exactly two members, and root for the view.
+#
+#   XNVME_USFS_HOMI_ID=1 XNVME_USFS_MEMBER="0000:01:00.0 0000:02:00.0" test/server.sh
+set -eu
+
+XNVME=${XNVME:-xnvme}
+work=$(mktemp -d "${TMPDIR:-/tmp}/xnvme-usfs-server.XXXXXX")
+view="$work/a view"
+pid=""
+client=""
+cleanup() {
+	for p in $pid $client; do kill "$p" 2>/dev/null || true; done
+	wait
+	umount -l "$view" 2>/dev/null || true
+	rm -rf "$work"
+}
+trap cleanup EXIT
+
+backend=${XNVME_USFS_BACKEND:-upcie}
+if [ -z "${XNVME_USFS_MEMBER:-}" ] || { [ "$backend" = upcie ] && [ -z "${XNVME_USFS_HOMI_ID:-}" ]; }; then
+	echo "$(basename "$0"): needs XNVME_USFS_MEMBER, and XNVME_USFS_HOMI_ID for controllers held by HOMI" >&2
+	exit 64
+fi
+access="--backend $backend"
+if [ -n "${XNVME_USFS_HOMI_ID:-}" ]; then
+	access="$access --homi-id $XNVME_USFS_HOMI_ID"
+fi
+for m in $XNVME_USFS_MEMBER; do access="$access --member $m"; done
+set -- $XNVME_USFS_MEMBER
+if [ "$#" -ne 2 ]; then
+	echo "$(basename "$0"): needs two members in XNVME_USFS_MEMBER" >&2
+	exit 64
+fi
+export XNVME_USFS_SOCKET_DIR="$work"
+
+fail() {
+	echo "server.sh: $1" >&2
+	cat "$work/serve.log" >&2
+	exit 1
+}
+
+# Waits up to 30 seconds for a command to succeed
+await() {
+	tries=0
+	until "$@" 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -lt 300 ] && kill -0 "$pid" 2>/dev/null || return 1
+		sleep 0.1
+	done
+}
+
+format() {
+	"$XNVME" usfs mkfs --pool ci $access --extent-size "$1" --overwrite >/dev/null
+}
+
+serve() {
+	# A socket a killed server left behind would pass for the one this server opens
+	rm -f "$work/ci.sock"
+	# The front end execs the server, so the pid is the server's
+	"$XNVME" usfs serve --pool ci $access --socket "$work/ci.sock" "$@" 2>>"$work/serve.log" &
+	pid=$!
+	await test -S "$work/ci.sock" || fail "the server did not start"
+}
+
+stop() {
+	kill "$pid" 2>/dev/null || fail "the server died during the test"
+	wait "$pid" || true
+	pid=""
+}
+
+crash() {
+	kill -9 "$pid"
+	wait "$pid" 2>/dev/null || true
+	pid=""
+}
+
+mkdir "$view"
+format 1M
+serve --view "$view"
+"$XNVME" test usfs-requests ci "$view" || fail "usfs-requests failed"
+stop
+
+format 1M
+serve
+"$XNVME" test usfs-index ci || fail "usfs-index failed"
+stop
+
+# Enough extents that the lease of a file's takes more than one request
+format 64K
+serve
+"$XNVME" test usfs-lease ci || fail "usfs-lease failed"
+stop
+
+# An extent holds far more commands than a queue, so that a request that finishes one member first is seen
+format 64M
+serve
+"$XNVME" test usfs-turns ci || fail "usfs-turns failed"
+stop
+
+format 1M
+serve
+XNVME_USFS_TRACE="$work/trace" "$XNVME" test usfs-capi ci || fail "usfs-capi failed"
+awk 'NF != 7 { print "not a line of the trace: " $0; bad = 1 } END { exit bad || !NR }' "$work/trace" ||
+	fail "the trace is not one operation a line"
+stop
+
+# The client keeps its files open over the server's end; what the next server's client writes must stay
+format 1M
+serve
+mkfifo "$work/in"
+"$XNVME" test usfs-orphan ci <"$work/in" >"$work/orphan.out" 2>&1 &
+client=$!
+exec 9>"$work/in"
+await grep -qx ready "$work/orphan.out" || fail "usfs-orphan did not write its files: $(cat "$work/orphan.out")"
+crash
+serve
+head -c 100000000 /dev/urandom >"$work/new"
+"$XNVME" usfs cp ci in "$work/new" new
+echo >&9
+exec 9>&-
+rc=0
+wait "$client" || rc=$?
+client=""
+cat "$work/orphan.out"
+[ "$rc" -eq 0 ] || fail "usfs-orphan failed"
+"$XNVME" usfs cp ci out new "$work/back"
+cmp "$work/new" "$work/back" || fail "a client wrote to another client's file after its server was killed"
+# A copy from what cannot be read, a directory here, leaves the file as it is
+if "$XNVME" usfs cp ci in "$work" new 2>/dev/null; then fail "a directory was copied in"; fi
+"$XNVME" usfs cp ci out new "$work/back"
+cmp "$work/new" "$work/back" || fail "a copy that could not read its source changed the file"
+stop
+
+# The kernel lists the space in the view's path escaped. A server that is killed leaves its view mounted, and the next
+# one replaces it; a mount that was there before stays below the view
+mount -t tmpfs none "$view"
+touch "$view/kept"
+serve --view "$view"
+cmp "$work/new" "$view/new" || fail "the view does not show the file"
+crash
+serve --view "$view"
+cmp "$work/new" "$view/new" || fail "the view of a killed server was not replaced"
+stop
+[ -e "$view/kept" ] || fail "the view stayed mounted, or the mount below it was unmounted"
+umount "$view"
+
+echo "server.sh: ok"

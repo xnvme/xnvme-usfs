@@ -14,7 +14,8 @@ doc: |
 
   Next the workflow binds the controllers to the kernel's nvme driver and runs the suites behind, bench, capi,
   rocksdb and two-engines again with each kernel backend: io_uring, which goes through the page cache,
-  io_uring_direct, which does not, and io_uring_cmd, which passes NVMe commands through.
+  io_uring_direct, which does not, and io_uring_cmd, which passes NVMe commands through. The suite server runs with
+  io_uring_direct only.
 
   A failed suite does not stop the suites after it. The workflow does not run the suites of the file system itself,
   cijoe/tests/test_fs.py. Run the workflow in the host container of systems-devenv, on a machine with KVM and a built
@@ -76,6 +77,11 @@ steps:
   uses: xnvme_usfs_test
   with:
     suite: capi
+
+- name: test_server
+  uses: xnvme_usfs_test
+  with:
+    suite: server
 
 - name: test_rocksdb
   uses: xnvme_usfs_test
@@ -161,6 +167,12 @@ steps:
   uses: xnvme_usfs_test
   with:
     suite: capi
+    backend: io_uring_direct
+
+- name: test_server_io_uring_direct
+  uses: xnvme_usfs_test
+  with:
+    suite: server
     backend: io_uring_direct
 
 - name: test_rocksdb_io_uring_direct
