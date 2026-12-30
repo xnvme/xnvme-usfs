@@ -3,7 +3,7 @@
 //
 // PacedWait on waits of a fixed 5 ms, which a flush resembles: it returns only once the wait is done, and once its
 // estimates have settled, the thread spends under 35% of each wait on the CPU. Polling after a sleep of half the
-// average duration spends about half. Needs no drive and no server.
+// average duration spends about half. A long first wait does not make the short ones after it long. Needs no drive and no server.
 //
 //   xnvme-test-usfs-pace
 
@@ -56,6 +56,16 @@ int main() {
 		}
 	}
 	CHECK(!early);
+
+	// Waits of a read's class, of which this thread had none: one of 100 ms, then 50 of 0.2 ms
+	until = steady::now() + std::chrono::milliseconds(100);
+	PacedWait(0, done, &until);
+	auto start = steady::now();
+	for (int i = 0; i < 50; i++) {
+		until = steady::now() + std::chrono::microseconds(200);
+		PacedWait(0, done, &until);
+	}
+	CHECK(steady::now() - start < std::chrono::milliseconds(500));
 	CHECK(cpu < 0.35 * wall);
 
 	if (failures) {

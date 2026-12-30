@@ -76,6 +76,8 @@ test(
     link_with: fs_core,
     dependencies: [xnvme_dep, thread_dep],
   ),
+  # Measures CPU time
+  is_parallel: false,
 )
 
 test(

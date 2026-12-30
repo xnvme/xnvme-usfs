@@ -650,17 +650,22 @@ void PacedWait(int cls, bool (*done)(void *arg), void *arg) {
 	//! lowers it by 9/160 of it, a longer one raises it by 1/160, so the estimate settles where one wait in ten is
 	//! shorter.
 	static thread_local uint64_t low_ns[FINISH_CLASS + 1];
+	//! Per class, how many waits this thread has timed, up to SEEN. Until then 'low_ns' is the shortest of them and is not
+	//! used, so that one long first wait, as of a drive that wakes up, does not lengthen the sleeps after it.
+	constexpr uint8_t SEEN = 8;
+	static thread_local uint8_t seen[FINISH_CLASS + 1];
 	//! How much later than asked this thread's sleeps end, as a moving average weighted 1/8 to the latest, in ns.
 	static thread_local uint64_t late_ns = 0;
 	static thread_local bool slack_set = false;
 	auto start = std::chrono::steady_clock::now();
 	auto &mean = mean_ns[cls];
 	auto &low = low_ns[cls];
+	bool estimated = seen[cls] == SEEN;
 	// Half the average, or, for long waits that vary little, the 10th percentile less the time the thread takes to wake.
 	// For a short wait, such as a 4 KiB read, waking costs too much of the wait for a longer sleep to pay
 	constexpr uint64_t LONG_NS = 250000;
 	uint64_t sleep = mean / 2;
-	if (low >= LONG_NS && low > late_ns) {
+	if (estimated && low >= LONG_NS && low > late_ns) {
 		sleep = std::max(sleep, low - late_ns);
 	}
 	if (!Spin() && mean >= SLEEP_FROM_NS) {
@@ -679,7 +684,9 @@ void PacedWait(int cls, bool (*done)(void *arg), void *arg) {
 		// wait counts as shorter than the 10th percentile
 		if (done(arg)) {
 			mean /= 2;
-			low -= low / 160 * 9;
+			if (estimated) {
+				low -= low / 160 * 9;
+			}
 			return;
 		}
 	}
@@ -688,8 +695,9 @@ void PacedWait(int cls, bool (*done)(void *arg), void *arg) {
 	uint64_t took = uint64_t(
 	    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
 	mean = mean ? mean - mean / 8 + took / 8 : took;
-	if (!low) {
-		low = took;
+	if (!estimated) {
+		low = low ? std::min(low, took) : took;
+		seen[cls]++;
 	} else if (took < low) {
 		low -= low / 160 * 9;
 	} else {
