@@ -5,6 +5,7 @@
 #include "write_behind.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/string_util.hpp"
 
 #include <algorithm>
@@ -31,6 +32,17 @@ struct Behind {
 std::mutex registry_lock;
 // By File::Id(), which every handle on one file shares
 std::unordered_map<const void *, vector<Behind *>> in_flight;
+struct Lost {
+	// Keeps the Id() for the file after its last handle closed, so that a handle opened later finds the ranges
+	std::shared_ptr<const void> id;
+	struct Range {
+		idx_t from, to;
+		int status;
+	};
+	vector<Range> ranges;
+};
+// The ranges whose write failed, by File::Id(), for reads of them. The entry of a file that is removed stays
+std::unordered_map<const void *, Lost> lost;
 // Writes to rewrite whose thread exited, for the next thread that reaps
 vector<unique_ptr<Behind>> orphans;
 std::atomic<bool> any_orphans {false};
@@ -47,6 +59,34 @@ void Unregister(Behind *b) {
 	}
 }
 
+//! Takes the range out of what was lost of 'file', since it is written again. The caller holds registry_lock.
+void Forget(const ::xnvme::fs::File &file, idx_t from, idx_t to) {
+	auto it = lost.find(file.Id());
+	if (it == lost.end()) {
+		return;
+	}
+	vector<Lost::Range> left;
+	for (auto &r : it->second.ranges) {
+		if (r.from < MinValue(from, r.to)) {
+			left.push_back({r.from, MinValue(from, r.to), r.status});
+		}
+		if (MaxValue(to, r.from) < r.to) {
+			left.push_back({MaxValue(to, r.from), r.to, r.status});
+		}
+	}
+	it->second.ranges = std::move(left);
+	if (it->second.ranges.empty()) {
+		lost.erase(it);
+	}
+}
+
+//! Records that the write of 'b' failed. The caller holds registry_lock.
+void Lose(const Behind &b, int status) {
+	auto &l = lost[b.file->Id()];
+	l.id = b.file->IdShare();
+	l.ranges.push_back({b.offset, b.offset + b.bytes.size(), status});
+}
+
 //! Starts the write of 'b'. Never throws: a write that could not be started is done, and ReapList reports why.
 void Start(Behind &b) {
 	b.unstarted = 0;
@@ -57,38 +97,56 @@ void Start(Behind &b) {
 	}
 }
 
+//! Whether the drive is done with the write. A poll that throws says that the queue failed, not that the write is done.
+bool Finished(Behind &b) {
+	try {
+		return b.unstarted || b.request.poll();
+	} catch (std::system_error &) {
+		return false;
+	}
+}
+
+//! The errno of a finished write, or 0.
+int Status(Behind &b) {
+	if (b.unstarted) {
+		return b.unstarted;
+	}
+	try {
+		b.request.wait();
+		return 0;
+	} catch (std::system_error &err) {
+		return err.code().value() ? err.code().value() : EIO;
+	}
+}
+
 //! Submits a write again, with registry_lock held, so no later write changes its bytes while they are copied out.
 void Again(Behind &b) {
 	b.rewrite = false;
 	Start(b);
 }
 
-//! Reaps pending writes; returns the errno of the first that failed, or 0. 'exiting' is a thread's exit, whose queues
-//! may be gone already, so a write to rewrite is left to another thread.
-int ReapList(vector<unique_ptr<Behind>> &list, bool wait, bool exiting = false) {
-	int failed = 0;
+//! Reaps pending writes, and records those that failed. 'exiting' is a thread's exit, whose queues may be gone already,
+//! so a write to rewrite is left to another thread.
+void ReapList(vector<unique_ptr<Behind>> &list, bool wait, bool exiting = false) {
 	for (auto it = list.begin(); it != list.end();) {
 		auto &b = **it;
-		bool done = true;
-		int status = b.unstarted;
-		try {
-			done = status || wait || b.request.poll();
-			if (done && !status) {
-				b.request.wait();
-			}
-		} catch (std::system_error &err) {
-			status = err.code().value() ? err.code().value() : EIO;
+		if (!Finished(b) && wait) {
+			Status(b);
 		}
-		if (!done) {
-			++it;
+		if (!Finished(b)) {
+			// The queue failed or the write is in flight, and the drive may still read its bytes and complete it
+			if (exiting) {
+				(void)it->release();
+				it = list.erase(it);
+			} else {
+				++it;
+			}
 			continue;
 		}
-		if (status && !failed) {
-			failed = status;
-		}
+		int status = Status(b);
 		{
 			std::lock_guard<std::mutex> guard(registry_lock);
-			if (b.rewrite && !status) {
+			if (b.rewrite) {
 				if (exiting) {
 					orphans.push_back(std::move(*it));
 					any_orphans = true;
@@ -99,10 +157,12 @@ int ReapList(vector<unique_ptr<Behind>> &list, bool wait, bool exiting = false) 
 				continue;
 			}
 			Unregister(&b);
+			if (status) {
+				Lose(b, status);
+			}
 		}
 		it = list.erase(it);
 	}
-	return failed;
 }
 
 // A thread's queues are its own, so only it can reap what it submitted; at its exit it waits for the rest
@@ -128,6 +188,7 @@ void WriteBehind(const std::shared_ptr<::xnvme::fs::File> &file, const void *buf
 	b->offset = offset;
 	{
 		std::lock_guard<std::mutex> guard(registry_lock);
+		Forget(*file, offset, offset + nbytes);
 		// DuckDB reuses a block it freed while the write that held it may be in flight still, and the drive lands
 		// two writes in either order; the older one is laid over reads until reaped, so it takes these bytes
 		for (auto o : in_flight[file->Id()]) {
@@ -141,7 +202,18 @@ void WriteBehind(const std::shared_ptr<::xnvme::fs::File> &file, const void *buf
 		in_flight[file->Id()].push_back(b.get());
 	}
 	Start(*b);
-	pending.list.push_back(std::move(b));
+	// A write that fails before it is on a queue, as one that no extent is free for, is finished now
+	int status = Finished(*b) ? Status(*b) : 0;
+	if (!status) {
+		pending.list.push_back(std::move(b));
+		return;
+	}
+	{
+		std::lock_guard<std::mutex> guard(registry_lock);
+		Unregister(b.get());
+		Lose(*b, status);
+	}
+	throw IOException("xnvme usfs: a write to a temporary file failed: %s", strerror(status));
 }
 
 void Reap(bool wait) {
@@ -154,14 +226,24 @@ void Reap(bool wait) {
 		orphans.clear();
 		any_orphans = false;
 	}
-	int failed = ReapList(pending.list, wait);
-	if (failed) {
-		throw IOException("xnvme usfs: a write to a temporary file failed: %s", strerror(failed));
-	}
+	ReapList(pending.list, wait);
+}
+
+void Truncated(const ::xnvme::fs::File &file, idx_t size) {
+	std::lock_guard<std::mutex> guard(registry_lock);
+	Forget(file, size, NumericLimits<idx_t>::Maximum());
 }
 
 Overlay::Overlay(const ::xnvme::fs::File &file, idx_t nbytes, idx_t offset) {
 	std::lock_guard<std::mutex> guard(registry_lock);
+	auto l = lost.find(file.Id());
+	if (l != lost.end()) {
+		for (auto &r : l->second.ranges) {
+			if (r.from < offset + nbytes && offset < r.to) {
+				throw IOException("xnvme usfs: an earlier write to a temporary file failed: %s", strerror(r.status));
+			}
+		}
+	}
 	auto it = in_flight.find(file.Id());
 	if (it == in_flight.end()) {
 		return;

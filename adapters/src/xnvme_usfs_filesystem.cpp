@@ -107,6 +107,9 @@ unique_ptr<FileHandle> XnvmeUsfsFileSystem::OpenFile(const string &path, FileOpe
 	std::shared_ptr<::xnvme::fs::File> file;
 	try {
 		file = session->Open(p.name, opts);
+		if (opts.truncate) {
+			Truncated(*file, 0);
+		}
 	} catch (std::system_error &err) {
 		Raise(err);
 	}
@@ -211,6 +214,7 @@ void XnvmeUsfsFileSystem::Truncate(FileHandle &handle, int64_t new_size) {
 	}
 	try {
 		h.file->Truncate(idx_t(new_size));
+		Truncated(*h.file, idx_t(new_size));
 	} catch (std::system_error &err) {
 		Raise(err);
 	}
