@@ -21,7 +21,9 @@ again with XNVME_USFS_APPEND_BUFFER=0, as fillthrough. DuckDB runs in a systemd 
 MemoryMax is the limit plus HEADROOM_GIB and db_bench in one of ROCKSDB_MEMORY, both without swap, so the page cache
 of the io_uring and xfs rungs holds what fits in that memory and no more. Before each DuckDB query and before
 readrandom, the page cache of the database's files is dropped on xfs and that of the block device on io_uring, and
-'xnvme usfs drop-cache' empties the server's cache on homi_cache. The server allocates its cache when it starts, outside
+'xnvme usfs drop-cache' empties the server's cache on homi_cache. mkfs.xfs does not discard the drive (-K), since
+'xnvme usfs mkfs' does not either. The rungs still write to different blocks of the drive, so which of these held data
+before depends on the drive's earlier use and on the order of the rungs, and may affect their figures. The server allocates its cache when it starts, outside
 the scopes, so homi_cache's scopes have a MemoryMax smaller by the size of the cache: engine and cache together may then
 use what the engine and the page cache may on xfs and io_uring.
 
@@ -388,7 +390,7 @@ def rung(cijoe, name):
         env += f" XNVME_USFS_CACHE_SIZE={conf(cijoe, 'cache_size', CACHE_SIZE)}"
     if name in XFS_RUNGS:
         err, _ = cijoe.run(f"if findmnt -n {mnt} >/dev/null; then umount {mnt}; fi; wipefs -q -a {dev}"
-                           f" && mkfs.xfs -f -q {dev} && mkdir -p {mnt} && mount {dev} {mnt} && findmnt {mnt}")
+                           f" && mkfs.xfs -K -f -q {dev} && mkdir -p {mnt} && mount {dev} {mnt} && findmnt {mnt}")
         if err:
             return err
     artifacts = Path(cijoe.output_path) / "artifacts"
