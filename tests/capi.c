@@ -1220,12 +1220,17 @@ main(int argc, char **argv)
 
 		CHECK(g && xnvme_usfs_pwrite(g, mib, MIB, 0) == MIB);
 		CHECK(xnvme_usfs_req_new(&req) == 0);
-		CHECK(g && xnvme_usfs_submit(g, req, 1, mib, MIB, 0) == 0);
-		CHECK(g && xnvme_usfs_fsync(g) == 0);
-		CHECK(xnvme_usfs_wait(req) == MIB);
-		gen = generation_of(s);
-		CHECK(g && xnvme_usfs_fsync(g) == 0);
-		CHECK(generation_of(s) > gen);
+		// The drive may complete a write before the first sync begins, which then covers it and leaves the
+		// second nothing to commit, so this repeats until a write was in flight
+		for (int i = 0, committed = 0; i < 1000 && !committed; i++) {
+			CHECK(g && xnvme_usfs_submit(g, req, 1, mib, MIB, 0) == 0);
+			CHECK(g && xnvme_usfs_fsync(g) == 0);
+			CHECK(xnvme_usfs_wait(req) == MIB);
+			gen = generation_of(s);
+			CHECK(g && xnvme_usfs_fsync(g) == 0);
+			committed = generation_of(s) > gen;
+			CHECK(committed || i < 999);
+		}
 		xnvme_usfs_req_free(req);
 		CHECK(g && xnvme_usfs_close(g) == 0);
 		CHECK(xnvme_usfs_remove(s, "capi/synced") == 0);
