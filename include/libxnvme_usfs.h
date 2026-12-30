@@ -8,8 +8,8 @@
  * process itself, through uPCIe or the kernel's io_uring
  *
  * A session is the process's connection to one pool's server; a file is a name in that pool. The
- * server allocates each extent of a file on the member with the most free extents, so a read or a
- * write may span several members; the synchronous calls wait for it, the asynchronous ones return
+ * server allocates each extent of a file on the member with the largest share of its extents free, so
+ * a read or a write may span several members; the synchronous calls wait for it, the asynchronous ones return
  * at once and are polled by the thread that submitted them. Calls return 0, a count, or a negative
  * errno; xnvme_usfs_dma_alloc() returns memory, or NULL with errno set. xnvme_usfs_errmsg() returns
  * the message of the last call that failed on the thread. A call given NULL for a string argument

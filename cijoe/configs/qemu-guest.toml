@@ -44,8 +44,8 @@ disk.path = "{{ local.env.XNVME_USFS_GUEST_ROOT }}/system_imaging/ubuntu-2610-de
 # The rig that rig_guest_start of systems-devenv reads: four NVM controllers, each with one namespace of 4 KiB blocks.
 # Each controller is on a PCIe root port of its own, so the guest enumerates them as 0000:01:00.0 to 0000:04:00.0.
 # The third grants three I/O queues, of which HOMI's server keeps one. The two others are fewer than the threads of the
-# suite few-queues, which is the only one to use that controller. The fourth is
-# the third member of the pool of three that the suite server makes.
+# suite few-queues, which is the only one to use that controller. The fourth is the third member of the pool of three that
+# the suite server makes, and is smaller than the other two members, so that the suite covers members of unequal sizes.
 # The backing images are sparse raw files next to the guest image. cache=none makes QEMU open them with O_DIRECT, so
 # a flush in the guest reaches the host's disk. The size defaults to 8G, since DuckDB's storage tests fill most of
 # two drives of 8G.
@@ -79,7 +79,7 @@ device = "nvme,mdts=7,ioeventfd=on"
 serial = "xnvmeusfs3"
 drives = ["id=nvme3n1,file={{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme3n1.img,format=raw,if=none,discard=on,detect-zeroes=unmap,cache=none,aio=threads"]
 children = ["nvme-ns,drive=nvme3n1,nsid=1,logical_block_size=4096,physical_block_size=4096"]
-image = {path = "{{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme3n1.img", size = "{{ local.env.get('XNVME_USFS_GUEST_DRIVE', '8G') }}"}
+image = {path = "{{ local.env.XNVME_USFS_GUEST_ROOT }}/xnvme_usfs/nvme3n1.img", size = "4G"}
 
 [xnvme_usfs]
 # The tree that workflows/xnvme-usfs-build.yaml built on this host. xnvme_usfs_guest_prepare copies the prefix of xNVMe

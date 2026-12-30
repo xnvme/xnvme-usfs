@@ -99,6 +99,8 @@ private:
 
 	//! Marks free extents as used until the table has room for the addresses of the others.
 	void Withhold();
+	//! Takes each extent from the member with the largest share of its extents free, so that members of unequal sizes
+	//! fill at the same rate. Throws ENOSPC, and takes none, where the pool has fewer than 'count' free.
 	std::vector<ExtentAddr> Allocate(uint64_t count);
 	//! Frees an extent, or holds it while a read lease older than its release may still name it.
 	void Release(ExtentAddr e);

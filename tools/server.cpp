@@ -140,7 +140,8 @@ std::vector<ExtentAddr> Server::Allocate(uint64_t count) {
 	while (out.size() < count) {
 		size_t m = 0;
 		for (size_t k = 1; k < free_count.size(); k++) {
-			if (free_count[k] > free_count[m]) {
+			// The larger share of its extents free, free_count / used.size(), compared without dividing
+			if (free_count[k] * used[m].size() > free_count[m] * used[k].size()) {
 				m = k;
 			}
 		}

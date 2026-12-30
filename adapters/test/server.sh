@@ -6,8 +6,9 @@
 # The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
 # as it was, the index, a lease that fails part of the way, a request over two members, a client whose server is killed, the trace of the C
 # interface's test, and the FUSE view, also after a server that was killed. Takes what with-xnvme-usfs.sh takes, with
-# two or three members, and root for the view. With three, a request over three members and the C interface's test also run
-# on a pool of all of them, which must be of one size: the server gives each new extent to the member with the most free.
+# two or three members, and root for the view. With three, how the server spreads extents, a request over three members
+# and the C interface's test also run on a pool of all of them. The third is to be smaller than the others, since the
+# spread over members of one size does not depend on their sizes.
 #
 #   XNVME_USFS_HOMI_ID=1 XNVME_USFS_MEMBER="0000:01:00.0 0000:02:00.0" test/server.sh
 set -eu
@@ -160,6 +161,7 @@ if [ "$#" -eq 3 ]; then
 	pool_of "$@"
 	format 64M
 	serve
+	"$XNVME" test usfs-spread ci || fail "usfs-spread failed on three members"
 	"$XNVME" test usfs-turns ci 3 || fail "usfs-turns failed on three members"
 	stop
 	format 1M
