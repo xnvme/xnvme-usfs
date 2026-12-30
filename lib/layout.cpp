@@ -732,6 +732,8 @@ static void Submit(Drive::ThreadQueue &t, uint32_t slot, uint8_t opc, uint32_t n
 	auto &q = *t.hw;
 	offset += q.base;
 	auto ctx = xnvme_queue_get_cmd_ctx(q.queue);
+	// xNVMe hands contexts out again, and its io_uring backend writes the status only of a command that failed
+	memset(&ctx->cpl, 0, sizeof(ctx->cpl));
 	xnvme_cmd_ctx_set_data(ctx, &q.pending[slot]);
 	if (q.pending[slot].completion) {
 		q.pending[slot].completion->outstanding++;
