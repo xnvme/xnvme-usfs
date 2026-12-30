@@ -401,6 +401,49 @@ def test_index(cijoe, device, be_opts, cli_args):
         _stop(cijoe)
 
 
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_orphan(cijoe, device, be_opts, cli_args):
+    """
+    A client whose server was killed does no more I/O on its files, so a file that another client writes through the
+    next server, to extents the first client held, keeps its bytes
+    """
+
+    homi_id = _served(cijoe, be_opts)
+    env = _serve(cijoe, device, homi_id)
+
+    try:
+        err, _ = cijoe.run(
+            f"mkfifo {WORK}/orphan.in && {{ sleep 120 > {WORK}/orphan.in & echo $! > {WORK}/orphan.hold; }};"
+            f" nohup sh -c '{env} xnvme test usfs-orphan {POOL}; echo rc=$?'"
+            f" < {WORK}/orphan.in > {WORK}/orphan.out 2>&1 &"
+            f" for i in $(seq 1 100); do grep -qx ready {WORK}/orphan.out && exit 0; sleep 0.1; done;"
+            f" cat {WORK}/orphan.out; exit 1"
+        )
+        assert not err, "the client did not write its files"
+
+        _kill(cijoe, f"{WORK}/serve.pid")
+        _start(cijoe, POOL, _access([device["uri"]], homi_id))
+        err, _ = cijoe.run(
+            f"head -c 100000000 /dev/urandom > {WORK}/new.bin && {env} xnvme usfs cp {POOL} in {WORK}/new.bin new"
+        )
+        assert not err, "the second client could not write its file"
+
+        err, _ = cijoe.run(
+            f"echo > {WORK}/orphan.in;"
+            f" for i in $(seq 1 100); do grep -q ^rc= {WORK}/orphan.out && break; sleep 0.1; done;"
+            f" cat {WORK}/orphan.out; grep -qx rc=0 {WORK}/orphan.out"
+        )
+        assert not err, "the client went on without its server"
+
+        err, _ = cijoe.run(
+            f"{env} xnvme usfs cp {POOL} out new {WORK}/back.bin && cmp {WORK}/new.bin {WORK}/back.bin"
+        )
+        assert not err, "the client wrote to another client's file"
+    finally:
+        _kill(cijoe, f"{WORK}/orphan.hold")
+        _stop(cijoe)
+
+
 @xnvme_parametrize(labels=["pcie", "fs"], opts=["be"])
 def test_turns(cijoe, device, be_opts, cli_args):
     """A request over two members keeps both busy: neither completes more than a queue's depth ahead of the other"""

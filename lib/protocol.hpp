@@ -8,6 +8,7 @@
 #include "error.hpp"
 #include "layout.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -182,14 +183,22 @@ public:
 
 	//! False once the connection has failed. A failed Client does not reconnect; its owner makes a new one.
 	bool Alive() const {
-		return fd >= 0;
+		return !failed;
 	}
+	//! Throws ENOTCONN once the server is gone. A server started after it may lease the extents of this client's files
+	//! to others, so no I/O may start on them. Looks at the socket at most once per millisecond, which is less than a
+	//! server takes to start.
+	void RequireServer();
 
 private:
 	std::vector<uint8_t> Call(const std::vector<uint8_t> &request);
 
 	std::mutex lock;
+	//! Open until the Client is destroyed, also after a failure, since RequireServer uses it without 'lock'.
 	int fd = -1;
+	std::atomic<bool> failed {false};
+	//! When RequireServer last looked at the socket, in nanoseconds of the steady clock.
+	std::atomic<int64_t> looked {0};
 	Hello hello;
 };
 

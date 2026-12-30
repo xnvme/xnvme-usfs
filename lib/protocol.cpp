@@ -9,7 +9,9 @@
 #include "wire.hpp"
 
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -150,26 +152,26 @@ Client::Client(const std::string &socket_path, const std::string &pool) {
 		Fail(saved, "xnvme usfs: cannot reach the pool's server for pool '%s' at '%s': %s", pool.c_str(), socket_path.c_str(),
 		     strerror(saved));
 	}
-	auto w = Request(Op::HELLO);
-	w.U32(PROTOCOL_VERSION);
-	w.Str(pool);
-	auto body = Call(w.buf);
-	Reader r(body.data(), body.size());
-	hello.extent_size = r.U64();
-	hello.data_offset = r.U64();
-	auto n = r.U32();
-	for (uint32_t i = 0; i < n; i++) {
-		hello.members.push_back(r.Str());
-	}
-	hello.cache_bytes = r.U64();
-	if (hello.cache_bytes) {
-		try {
-			hello.cache_fd = RecvFd(fd);
-		} catch (Error &) {
-			close(fd);
-			fd = -1;
-			throw;
+	try {
+		auto w = Request(Op::HELLO);
+		w.U32(PROTOCOL_VERSION);
+		w.Str(pool);
+		auto body = Call(w.buf);
+		Reader r(body.data(), body.size());
+		hello.extent_size = r.U64();
+		hello.data_offset = r.U64();
+		auto n = r.U32();
+		for (uint32_t i = 0; i < n; i++) {
+			hello.members.push_back(r.Str());
 		}
+		hello.cache_bytes = r.U64();
+		if (hello.cache_bytes) {
+			hello.cache_fd = RecvFd(fd);
+		}
+	} catch (...) {
+		// The destructor does not run for a constructor that throws
+		close(fd);
+		throw;
 	}
 }
 
@@ -182,9 +184,27 @@ Client::~Client() {
 	}
 }
 
+void Client::RequireServer() {
+	if (!failed) {
+		int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		                  std::chrono::steady_clock::now().time_since_epoch())
+		                  .count();
+		if (now - looked.load(std::memory_order_relaxed) < 1000000) {
+			return;
+		}
+		looked.store(now, std::memory_order_relaxed);
+		struct pollfd p = {fd, POLLRDHUP, 0};
+		if (poll(&p, 1, 0) <= 0 || !(p.revents & (POLLRDHUP | POLLHUP | POLLERR))) {
+			return;
+		}
+		failed = true;
+	}
+	Fail(ENOTCONN, "xnvme usfs: the connection to the pool's server has failed");
+}
+
 std::vector<uint8_t> Client::Call(const std::vector<uint8_t> &request) {
 	std::lock_guard<std::mutex> guard(lock);
-	if (fd < 0) {
+	if (failed) {
 		Fail(ENOTCONN, "xnvme usfs: the connection to the pool's server has failed");
 	}
 	std::vector<uint8_t> body;
@@ -194,8 +214,9 @@ std::vector<uint8_t> Client::Call(const std::vector<uint8_t> &request) {
 			Fail(ECONNRESET, "xnvme usfs: the server closed the connection");
 		}
 	} catch (Error &) {
-		close(fd);
-		fd = -1;
+		failed = true;
+		// The server then closes the files of this client
+		shutdown(fd, SHUT_RDWR);
 		throw;
 	}
 	Reader r(body.data(), body.size());
