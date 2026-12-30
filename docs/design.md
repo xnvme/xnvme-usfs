@@ -160,7 +160,12 @@ restarted server does not have them and their extents are free.
 
 When `xnvme usfs serve` exits or crashes, the table on the drive is
 authoritative. A restarted server reads the table, and DuckDB's next open
-goes through the restarted server.
+goes through the restarted server. The restarted server does not have the
+extents leased since the last table write, and may lease them again. The
+library therefore fails reads and writes of the files it opened before with
+`ENOTCONN` once the server's socket is closed. The library checks this before
+each extent of a request, so the commands for the current extent still complete
+after the server exits.
 
 ### Trust
 

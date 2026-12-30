@@ -10,6 +10,7 @@ if get_option('tests')
     'member': 'member.cpp',
     'poke': 'poke.cpp',
     'index': 'index.cpp',
+    'orphan': 'orphan.cpp',
     'capi': 'capi.c',
     'hold': 'hold.cpp',
     'crash': 'crash.cpp',

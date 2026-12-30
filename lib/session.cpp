@@ -115,6 +115,7 @@ void File::Start(Request &r) {
 	// The submission counts as one part, so the request cannot complete before every piece is started
 	r.completion.outstanding = 1;
 	try {
+		session->client.RequireServer();
 		std::vector<Piece> pieces;
 		{
 			std::lock_guard<std::mutex> guard(lock);
@@ -287,6 +288,8 @@ void File::Transfer(Request &r, Piece &p) {
 
 void File::Begin(Request &r, std::vector<Piece> &pieces) {
 	auto begin = [&](Piece &p, uint64_t n) {
+		// A large request takes long enough that the server may exit, and the next one start, while it is submitted
+		session->client.RequireServer();
 		if (r.direct) {
 			p.member->BeginReadDirect(p.buf, n, p.where, &r.completion);
 		} else if (r.op == Io::READ) {
@@ -368,6 +371,7 @@ void File::ZeroRange(uint64_t from, uint64_t to) {
 	auto bytes = [&](uint64_t at, uint64_t end) {
 		std::vector<uint8_t> zeros(end - at, 0);
 		for (auto &p : Pieces(end - at, at)) {
+			session->client.RequireServer();
 			session->Overwrite(p.extent, p.within, p.nbytes, [&]() {
 				session->MemberOf(p.extent).Write(zeros.data(), p.nbytes, session->OffsetOf(p.extent, p.within));
 			});
@@ -377,6 +381,7 @@ void File::ZeroRange(uint64_t from, uint64_t to) {
 		bytes(from, head);
 	}
 	for (auto &p : Pieces(tail - head, head)) {
+		session->client.RequireServer();
 		session->Overwrite(p.extent, p.within, p.nbytes, [&]() {
 			session->MemberOf(p.extent).Zero(session->OffsetOf(p.extent, p.within), p.nbytes);
 		});
@@ -454,6 +459,7 @@ void File::WriteStage() {
 	if (!Pending()) {
 		return;
 	}
+	session->client.RequireServer();
 	uint64_t bs = session->block_size;
 	uint64_t padded = (stage_fill + bs - 1) / bs * bs;
 	LeaseTo(stage_at + padded);
