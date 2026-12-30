@@ -67,17 +67,22 @@ serves. The suites are:
 * DuckDB's sqllogictests, with TPC-H at scale factor 1
 * DuckDB's storage tests
 * the write-behind test of the extension
+* the test of the C interface
+* the tests of `xnvme usfs serve` and of the FUSE view
 * the benchmark, which verifies every sector
 * RocksDB's file system tests and basic database tests, and `db_bench`
 * DuckDB and RocksDB on one pool at the same time
+* one DuckDB process with a database on each of two pools
+* a controller with fewer I/O queues than the test has threads
 * the trace of the operations that each engine requests from the file
   system, with a table of the I/O patterns in
   `cijoe-output-guest/artifacts/io-patterns.md`
 
 The workflow then binds the controllers to the kernel's `nvme` driver and
-runs four of the suites again with each of the kernel backends `io_uring`,
+runs five of the suites again with each of the kernel backends `io_uring`,
 `io_uring_direct` and `io_uring_cmd`: the write-behind test, the benchmark,
-the RocksDB suite, and the two engines on one pool. A suite that fails does
+the test of the C interface, the RocksDB suite, and the two engines on one
+pool. The tests of the server run again with `io_uring_direct`. A suite that fails does
 not stop the suites after it.
 
 The workflow does not run the test suites of the file system itself, which

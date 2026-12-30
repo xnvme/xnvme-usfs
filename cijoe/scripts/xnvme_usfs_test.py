@@ -21,11 +21,13 @@ pools of one member each:
   few-queues    on the controller xnvme_usfs.guest.few_queues, which has two I/O queues for clients, more threads than
                 queues: xnvme-test-usfs-member, the error of a process that finds every queue taken, and
                 xnvme-usfs-bench
+  server        what starts, stops or kills the server: failed requests, the index, leases, a request over two members, a
+                client whose server is killed, and the FUSE view
   trace         what each engine asks of the library, by operation and size, from XNVME_USFS_TRACE
 
 With --backend io_uring, io_uring_direct or io_uring_cmd, the members are reached through the kernel's nvme driver
 instead, after xnvme_usfs_guest_bind gave them to it: their block devices, or their character devices for io_uring_cmd,
-and no HOMI. The file system's own suites, of its members, partitions, md sets, server, view and crashes, are
+and no HOMI. The file system's own suites, of its members, partitions, md sets, view and crashes, are
 cijoe/tests/test_fs.py, which this script does not run.
 
 Retargetable: False
@@ -56,6 +58,7 @@ SUITES = {
     "two-engines": "test/with-xnvme-usfs.sh test/two-engines.sh",
     "two-pools": "test/two-pools.sh",
     "few-queues": "test/few-queues.sh && test/with-xnvme-usfs.sh test/bench.sh",
+    "server": "test/server.sh",
     "trace": "TRACE_DIR=/var/tmp/xnvme-usfs-trace test/with-xnvme-usfs.sh test/trace.sh",
 }
 
