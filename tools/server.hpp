@@ -8,6 +8,8 @@
 #include "layout.hpp"
 #include "wire.hpp"
 
+#include <algorithm>
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <set>
@@ -28,6 +30,13 @@ struct ServedFile {
 	//! Whether the owner may have written since it opened the file, so that the last close gives a new version.
 	bool modified = false;
 	std::vector<ExtentAddr> extents;
+	//! The first extent leased below the file's size since the owner's last commit. Until the next, it and those after it
+	//! may hold an earlier file's bytes, which the owner has yet to zero.
+	uint64_t unsettled = UINT64_MAX;
+	//! The extents whose bytes are the file's, for those who read it without being its owner.
+	std::vector<ExtentAddr> Settled() const {
+		return {extents.begin(), extents.begin() + ptrdiff_t(std::min<uint64_t>(unsettled, extents.size()))};
+	}
 	//! WriteTable writes the file's entry only when set. A commit or a rename sets it; FinishUnlink clears it.
 	bool persistent = false;
 	//! False once the file is removed from 'files'. The ServedFile exists until the last handle on it is closed.

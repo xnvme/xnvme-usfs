@@ -231,6 +231,9 @@ uint64_t Server::NextVersion() {
 
 void Server::TruncateFile(ServedFile &file, uint64_t size) {
 	Drop(file, ExtentsFor(size));
+	if (file.extents.size() <= file.unsettled) {
+		file.unsettled = UINT64_MAX;
+	}
 	file.size = size;
 	file.durable = std::min(file.durable, size);
 	file.version = NextVersion();
@@ -307,7 +310,7 @@ void Server::WriteTable() {
 		Entry e;
 		e.name = f.name;
 		e.size = f.durable;
-		e.extents = f.extents;
+		e.extents = f.Settled();
 		t.entries.push_back(std::move(e));
 	}
 	try {
@@ -352,7 +355,9 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 		file->modified = false;
 	}
 	// The close of the last handle releases the extents leased past the file's size, and all extents of a removed file.
-	Drop(*file, file->linked ? ExtentsFor(file->size) : 0);
+	// An owner that exited without a commit or a close may not have zeroed all it leased.
+	Drop(*file, file->linked ? std::min(ExtentsFor(file->size), file->unsettled) : 0);
+	file->unsettled = UINT64_MAX;
 }
 
 void Server::EnableCache(uint64_t nbytes, uint64_t fill_max) {
@@ -516,6 +521,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		              (unsigned long long)handle, (unsigned long long)size, (unsigned long long)file->size,
 		              (unsigned long long)file->durable);
 		file->size = size;
+		if (file->opens == 1) {
+			file->unsettled = UINT64_MAX;
+		}
 		ViewChanged(file->name);
 		CloseHandle(conn, handle);
 		Changed();
@@ -530,6 +538,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		// A leased extent still holds the data of the file that had it before. The client zeroes the parts of it that
 		// become part of the file without being written, see File::LeaseTo and File::ZeroRange.
 		auto got = Allocate(count);
+		if (file->extents.size() < ExtentsFor(file->size)) {
+			file->unsettled = std::min<uint64_t>(file->unsettled, file->extents.size());
+		}
 		file->extents.insert(file->extents.end(), got.begin(), got.end());
 		w.U64s(got);
 		note = Format("lease '%s' %u -> extents %zu", file->name.c_str(), count, file->extents.size());
@@ -544,6 +555,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 			CheckRoom(Pool::EntryBytes(file->name), 0);
 		}
 		file->size = file->durable = size;
+		file->unsettled = UINT64_MAX;
 		ViewChanged(file->name);
 		if (file->linked) {
 			file->persistent = true;
@@ -758,10 +770,11 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		w.U32(uint32_t(files.size()));
 		for (auto &kv : files) {
 			auto &f = *kv.second;
-			auto n = std::min<uint64_t>(ExtentsFor(f.size), f.extents.size());
+			auto settled = f.Settled();
+			settled.resize(std::min<uint64_t>(ExtentsFor(f.size), settled.size()));
 			w.Str(f.name);
 			w.U64(f.size);
-			w.U64s(std::vector<ExtentAddr>(f.extents.begin(), f.extents.begin() + n));
+			w.U64s(settled);
 		}
 		note = Format("index -> lease %llu version %llu files %zu", (unsigned long long)lease,
 		              (unsigned long long)index_version, files.size());
