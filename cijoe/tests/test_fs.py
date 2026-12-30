@@ -499,7 +499,7 @@ def test_turns(cijoe, device, be_opts, cli_args):
 
     try:
         err, _ = cijoe.run(
-            f"XNVME_USFS_SOCKET_DIR={WORK} XNVME_USFS_HOMI_ID={homi_id} xnvme test usfs-turns {POOL}"
+            f"XNVME_USFS_SOCKET_DIR={WORK} XNVME_USFS_HOMI_ID={homi_id} xnvme test usfs-turns {POOL} 2"
         )
         assert not err
     finally:
