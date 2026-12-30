@@ -492,6 +492,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		}
 		bool modified = it == files.end() || opts.truncate;
 		if (modified) {
+			ViewChanged(name);
 			Changed();
 		}
 		file->owner = fd;
@@ -708,6 +709,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		if (target) {
 			FinishUnlink(target);
 		}
+		ViewChanged(to);
 		Changed();
 		note = Format("rename '%s' -> '%s' durable %llu size %llu extents %zu generation %llu", from.c_str(),
 		              to.c_str(), (unsigned long long)file->durable, (unsigned long long)file->size,
