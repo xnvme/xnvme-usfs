@@ -1386,6 +1386,7 @@ main(int argc, char **argv)
 	{
 		pthread_t thread;
 
+		CHECK(xnvme_usfs_info(s, NULL) == -EINVAL);
 		CHECK(pthread_key_create(&g_exit_key, at_thread_exit) == 0);
 		CHECK(pthread_create(&thread, NULL, fail_then_exit, NULL) == 0);
 		CHECK(pthread_join(thread, NULL) == 0);
