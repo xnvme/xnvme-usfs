@@ -11,9 +11,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <dirent.h>
 #include <sys/mount.h>
+#include <sys/vfs.h>
 #include <ufuse.h>
 #include <unistd.h>
 
@@ -51,6 +55,45 @@ static std::string Parent(const std::string &path) {
 	return slash == std::string::npos ? std::string() : path.substr(0, slash);
 }
 
+//! A path of mountinfo, where a space, a tab, a newline and a backslash are three octal digits after a backslash.
+static std::string Unescaped(const char *p) {
+	std::string out;
+	while (*p) {
+		unsigned c;
+		if (*p == '\\' && sscanf(p + 1, "%3o", &c) == 1) {
+			out += char(c);
+			p += 4;
+		} else {
+			out += *p++;
+		}
+	}
+	return out;
+}
+
+//! Whether a view is mounted at 'real', a path without links.
+static bool MountedAt(const std::string &real) {
+	FILE *f = fopen("/proc/self/mountinfo", "r");
+	if (!f) {
+		return false;
+	}
+	// Field 5 is the mount point, field 9, after the separator "-", the type: fuse.xnvme-usfs
+	char line[4096];
+	bool found = false;
+	while (!found && fgets(line, sizeof(line), f)) {
+		char point[PATH_MAX], type[64];
+		if (sscanf(line, "%*s %*s %*s %*s %4095s %*[^-]- %63s", point, type) == 2) {
+			found = Unescaped(point) == real && std::string(type) == "fuse.xnvme-usfs";
+		}
+	}
+	fclose(f);
+	return found;
+}
+
+bool ViewMounted(const std::string &dir) {
+	char real[PATH_MAX];
+	return realpath(dir.c_str(), real) && MountedAt(real);
+}
+
 void Server::ViewDeleter::operator()(ViewState *v) const {
 	delete v;
 }
@@ -65,10 +108,21 @@ Server::~Server() {
 void Server::OpenView(const std::string &mountpoint) {
 	std::unique_ptr<ViewState, ViewDeleter> v(new ViewState());
 	ufuse_session_init(&v->session);
-	v->mountpoint = mountpoint;
 	v->buf.resize(UFUSE_BUF_NBYTES);
 	v->Ino(""); // the root is inode 1, FUSE_ROOT_ID
-	ufuse_unmount(&v->session, mountpoint.c_str());
+	if (ViewMounted(mountpoint)) {
+		// The view of a server that was killed answers ENOTCONN
+		struct statfs fs;
+		if (statfs(mountpoint.c_str(), &fs) == 0 || errno != ENOTCONN) {
+			Fail(EBUSY, "xnvme usfs: another server has its view at '%s'", mountpoint.c_str());
+		}
+		ufuse_unmount(&v->session, mountpoint.c_str());
+	}
+	char real[PATH_MAX];
+	if (!realpath(mountpoint.c_str(), real)) {
+		Fail(errno, "xnvme usfs: cannot mount the view at '%s': %s", mountpoint.c_str(), strerror(errno));
+	}
+	v->mountpoint = real;
 	int err = ufuse_mount(&v->session, mountpoint.c_str(), sb.pool_name.c_str(), "xnvme-usfs", MS_RDONLY,
 	                      "allow_other,default_permissions");
 	if (err) {
@@ -81,7 +135,8 @@ void Server::CloseView() {
 	if (!view) {
 		return;
 	}
-	ufuse_unmount(&view->session, view->mountpoint.c_str());
+	// Where the view was unmounted by hand, the directory may hold another mount
+	ufuse_unmount(&view->session, MountedAt(view->mountpoint) ? view->mountpoint.c_str() : nullptr);
 	view.reset();
 }
 

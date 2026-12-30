@@ -42,6 +42,9 @@ struct Conn {
 };
 
 //! The pool's metadata authority. Single-threaded: requests are handled one at a time, table writes included.
+//! Whether a pool's view is mounted at 'dir'.
+bool ViewMounted(const std::string &dir);
+
 class Server {
 public:
 	explicit Server(std::unique_ptr<Pool> pool);

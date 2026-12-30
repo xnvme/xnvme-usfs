@@ -257,9 +257,50 @@ static Args Parse(int argc, char **argv) {
 	return a;
 }
 
-//! Takes an exclusive lock for every drive that a member names, so that two processes never format or serve the same
-//! drive. A drive under uPCIe is a PCI address, which is no file to lock, so each lock is a file under /run/lock
-//! named after the drive.
+//! The locks of a drive: the first is the whole drive's, the second, where the name has a partition, the partition's.
+//! The names of one drive, such as /dev/nvme0n1, /dev/ng0n1 and a link to either, give the same locks.
+static std::vector<std::string> LockNames(const std::string &drive) {
+	auto name = drive;
+	std::string partition;
+	auto at = name.rfind("/p");
+	if (at != std::string::npos && at + 2 < name.size() &&
+	    name.find_first_not_of("0123456789", at + 2) == std::string::npos) {
+		partition = std::to_string(strtoul(name.c_str() + at + 2, nullptr, 10));
+		name.resize(at);
+	}
+	char real[PATH_MAX];
+	if (name[0] == '/' && realpath(name.c_str(), real)) {
+		name = real;
+		if (name.compare(0, 7, "/dev/ng") == 0) {
+			name = "/dev/nvme" + name.substr(7);
+		}
+		// The kernel's name of a partition, as /dev/nvme0n1p2, is a directory in that of its drive in sysfs
+		auto sys = "/sys/class/block/" + name.substr(name.rfind('/') + 1);
+		if (realpath(sys.c_str(), real)) {
+			FILE *f = fopen((sys + "/partition").c_str(), "r");
+			unsigned n = 0;
+			if (f && fscanf(f, "%u", &n) == 1) {
+				partition = std::to_string(n);
+				std::string parent = real;
+				parent.resize(parent.rfind('/'));
+				name = "/dev/" + parent.substr(parent.rfind('/') + 1);
+			}
+			if (f) {
+				fclose(f);
+			}
+		}
+	}
+	std::replace(name.begin(), name.end(), '/', '-');
+	std::vector<std::string> names {name};
+	if (!partition.empty()) {
+		names.push_back(name + "-p" + partition);
+	}
+	return names;
+}
+
+//! Takes a lock for every drive that a member names, so that two processes never format or serve the same drive, or
+//! a drive and a partition of it. A drive under uPCIe is a PCI address, which is no file to lock, so each lock is a
+//! file under /run/lock named after the drive. A partition's user holds the drive's lock shared.
 static std::vector<int> LockMembers(const std::vector<std::string> &members) {
 	std::vector<std::string> drives;
 	for (auto &m : members) {
@@ -272,18 +313,19 @@ static std::vector<int> LockMembers(const std::vector<std::string> &members) {
 	}
 	std::vector<int> fds;
 	for (auto &m : drives) {
-		auto name = m;
-		std::replace(name.begin(), name.end(), '/', '-');
-		auto path = "/run/lock/xnvme-usfs-" + name + ".lock";
-		int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-		if (fd < 0) {
-			Fail(errno, "xnvme usfs: cannot open the lock '%s': %s", path.c_str(), strerror(errno));
+		auto names = LockNames(m);
+		for (size_t i = 0; i < names.size(); i++) {
+			auto path = "/run/lock/xnvme-usfs-" + names[i] + ".lock";
+			int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+			if (fd < 0) {
+				Fail(errno, "xnvme usfs: cannot open the lock '%s': %s", path.c_str(), strerror(errno));
+			}
+			if (flock(fd, (i + 1 < names.size() ? LOCK_SH : LOCK_EX) | LOCK_NB) != 0) {
+				close(fd);
+				Fail(EBUSY, "xnvme usfs: '%s' is in use by another 'xnvme usfs serve'", m.c_str());
+			}
+			fds.push_back(fd);
 		}
-		if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-			close(fd);
-			Fail(EBUSY, "xnvme usfs: '%s' is in use by another 'xnvme usfs serve'", m.c_str());
-		}
-		fds.push_back(fd);
 	}
 	return fds;
 }
@@ -454,33 +496,11 @@ static int Info(const Args &a) {
 	return 0;
 }
 
-static bool Mounted(const std::string &dir) {
-	char real[PATH_MAX];
-	if (!realpath(dir.c_str(), real)) {
-		return false;
-	}
-	FILE *f = fopen("/proc/self/mountinfo", "r");
-	if (!f) {
-		return false;
-	}
-	// Field 5 is the mount point, field 9, after the separator "-", the type: fuse.xnvme-usfs
-	char line[4096];
-	bool found = false;
-	while (!found && fgets(line, sizeof(line), f)) {
-		char point[PATH_MAX], type[64];
-		if (sscanf(line, "%*s %*s %*s %*s %4095s %*[^-]- %63s", point, type) == 2) {
-			found = std::string(point) == real && std::string(type) == "fuse.xnvme-usfs";
-		}
-	}
-	fclose(f);
-	return found;
-}
-
 //! Forks a daemon that serves the pool of MEMBER and stops when the view is unmounted. Returns once the view is
 //! mounted; where the daemon exits first, prints the daemon's log and throws. The daemon reads the superblock, not
 //! the calling process, so the calling process opens no xNVMe device before the fork.
 static int Mount(Args a) {
-	if (Mounted(a.view)) {
+	if (ViewMounted(a.view)) {
 		Fail(EBUSY, "xnvme usfs: '%s' is already mounted", a.view.c_str());
 	}
 	int pipefd[2];
@@ -541,7 +561,7 @@ static int Mount(Args a) {
 			fprintf(stderr, "%s", log.c_str());
 			Fail(EIO, "xnvme usfs: the daemon for '%s' stopped before mounting the view", a.members[0].c_str());
 		}
-		if (Mounted(a.view)) {
+		if (ViewMounted(a.view)) {
 			close(pipefd[0]);
 			return 0;
 		}
