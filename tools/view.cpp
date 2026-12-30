@@ -173,8 +173,8 @@ struct Server::ViewOps {
 		return false;
 	}
 
-	//! The seconds the kernel may cache attributes: 60 for a file, since ViewChanged notifies the kernel when a file's
-	//! size changes; 1 for a directory, since nothing notifies the kernel when a directory's entries change
+	//! The seconds the kernel may cache attributes: 60 for a file, since ViewChanged notifies the kernel when the
+	//! size under a file's name changes; 1 for a directory, since nothing notifies the kernel when a directory's entries change
 	static uint64_t AttrValid(const struct fuse_attr &a) {
 		return S_ISREG(a.mode) ? 60 : 1;
 	}

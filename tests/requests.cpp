@@ -5,9 +5,10 @@
 // Requests that 'xnvme usfs serve' fails, and what they leave: a client that sends part of a request delays no other, a
 // file is no directory, a size has a limit, the extents of a truncated file can be leased at once, and when the
 // table has no room for another name, the files committed before can still be committed and removed. Run beside the
-// server of an empty pool with XNVME_USFS_SOCKET_DIR set.
+// server of an empty pool with XNVME_USFS_SOCKET_DIR set. VIEW is where the server has its view, if it has one: a file
+// open there has its new size at once when another is renamed onto it and when a client opens it with truncate.
 //
-//   xnvme-test-usfs-requests POOL
+//   xnvme-test-usfs-requests POOL [VIEW]
 
 #include "error.hpp"
 #include "protocol.hpp"
@@ -18,8 +19,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <vector>
@@ -165,15 +168,41 @@ static void FullTable(Client &c) {
 	CHECK(Code([&] { Make(c, "after"); }) == 0);
 }
 
+static void View(Client &c, const std::string &view) {
+	auto es = c.Pool().extent_size;
+	for (uint32_t n : {1, 2}) {
+		auto o = c.Open("view" + std::to_string(n), OpenOptions{true, false, false});
+		c.Lease(o.handle, n);
+		c.Commit(o.handle, n * es);
+		c.Close(o.handle, n * es);
+	}
+	int fd = open((view + "/view1").c_str(), O_RDONLY | O_CLOEXEC);
+	auto size = [&]() -> uint64_t {
+		struct stat st = {};
+		return fstat(fd, &st) == 0 ? uint64_t(st.st_size) : UINT64_MAX;
+	};
+	CHECK(size() == es);
+	c.Rename("view2", "view1");
+	CHECK(size() == 2 * es);
+	auto o = c.Open("view1", OpenOptions{false, true, false});
+	CHECK(size() == 0);
+	close(fd);
+	c.Close(o.handle, 0);
+	c.Remove("view1");
+}
+
 int main(int argc, char **argv) {
 	const char *dir = getenv("XNVME_USFS_SOCKET_DIR");
-	if (argc != 2 || !dir) {
-		fprintf(stderr, "usage: XNVME_USFS_SOCKET_DIR=DIR xnvme-test-usfs-requests POOL\n");
+	if (argc < 2 || argc > 3 || !dir) {
+		fprintf(stderr, "usage: XNVME_USFS_SOCKET_DIR=DIR xnvme-test-usfs-requests POOL [VIEW]\n");
 		return 64;
 	}
 	auto socket = std::string(dir) + "/" + argv[1] + ".sock";
 	try {
 		Client c(socket, argv[1]);
+		if (argc == 3) {
+			View(c, argv[2]);
+		}
 		PartOfARequest(c, socket);
 		Names(c);
 		Sizes(c);
