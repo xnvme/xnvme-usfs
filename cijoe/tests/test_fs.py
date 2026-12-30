@@ -402,6 +402,30 @@ def test_index(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_lease(cijoe, device, be_opts, cli_args):
+    """A write that fails after the server leased some of its extents leaves a sparse file reading as zeros"""
+
+    homi_id = _served(cijoe, be_opts)
+    access = _access([device["uri"]], homi_id)
+    _workdir(cijoe)
+
+    # Enough extents that the lease of a file's takes more than one request
+    err, _ = cijoe.run(
+        f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 64K --overwrite"
+    )
+    assert not err, "xnvme usfs mkfs failed"
+    _start(cijoe, POOL, access)
+
+    try:
+        err, _ = cijoe.run(
+            f"XNVME_USFS_SOCKET_DIR={WORK} XNVME_USFS_HOMI_ID={homi_id} xnvme test usfs-lease {POOL}"
+        )
+        assert not err
+    finally:
+        _stop(cijoe)
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_orphan(cijoe, device, be_opts, cli_args):
     """
     A client whose server was killed does no more I/O on its files, so a file that another client writes through the
