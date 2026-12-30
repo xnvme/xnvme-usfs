@@ -50,8 +50,14 @@ int main(int argc, char **argv) {
 		auto old = session->Open("old", create);
 		old->Write(bytes.data(), bytes.size(), 0);
 		old->Sync();
+		// The close gives back what it got and did not ask for
+		old.reset();
+		old = session->Open("old", {});
 		auto rest = server.Open("rest", create);
-		server.Lease(rest.handle, FreeBlocks(server) - (FREE - 1));
+		// A lease into a hole is of no more blocks than it asks for
+		uint64_t most = FreeBlocks(server) - (FREE - 1);
+		server.Truncate(rest.handle, most * session->block_size);
+		server.Lease(rest.handle, most);
 		session->Remove("old");
 		old.reset();
 		if (FreeBlocks(server) != FREE) {

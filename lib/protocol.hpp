@@ -169,7 +169,8 @@ public:
 
 	Opened Open(const std::string &name, const OpenOptions &opts);
 	void Close(uint64_t handle, uint64_t size);
-	//! Leases 'count' blocks to the end of the file, and returns where they are in the pool.
+	//! Leases 'count' blocks to the end of the file, or more where the server expects the file to grow, and returns where
+	//! they are in the pool.
 	std::vector<Range> Lease(uint64_t handle, uint64_t count);
 	void Commit(uint64_t handle, uint64_t size);
 	void Truncate(uint64_t handle, uint64_t size);

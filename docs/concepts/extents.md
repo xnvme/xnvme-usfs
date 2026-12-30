@@ -63,9 +63,28 @@ lease, the server takes free blocks in this order:
 3. When no area has enough, all of the largest area. The server repeats steps 2
    and 3 for what remains.
 
-A file that is written alone to an empty pool therefore has one extent, and a
-small file goes into the gap that fits it best. A lease of more blocks than the
-pool has free fails with `ENOSPC` and allocates none.
+When a file grows, the server also reserves the 1 GiB after it, so that files
+that grow at the same time do not take turns at every block. The server takes the
+reservation only from the area that has the last of the blocks asked for, so a
+reservation never makes another extent. The next blocks of the file come from
+its reservation, and the server makes a new one when it is used up. The other
+files get reserved blocks only when no others are free; the server then ends all
+reservations. A reservation also ends when the last handle of the file closes,
+and when a truncate removes blocks from the file. The client and the table on the
+drive do not contain reserved blocks, and the server counts them as free.
+
+A client asks for the blocks of one write at a time. The server grants up to
+64 MiB more than that, so that a client does not wait for the server at each
+write. The blocks of a grant belong to the file until its last handle closes or
+a truncate makes the file larger; those that the file did not use are then free
+again. A lease of blocks for a hole grants no more than it asks for, since the
+client would have to clear the rest.
+
+The reservation and the grant are each at most a sixteenth of what is free.
+
+A file that is written alone to an empty pool therefore has one extent, and
+a file goes into the smallest gap that has room for what it asks for and for the
+reservation. A lease of more blocks than the pool has free fails with `ENOSPC` and allocates none.
 
 The server leases a block without clearing it, so the block holds what an
 earlier file wrote there. The library writes zeros over the bytes of a file

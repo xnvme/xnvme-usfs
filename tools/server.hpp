@@ -32,6 +32,8 @@ struct ServedFile {
 	Extents extents;
 	//! How many of its blocks the table on the drive names
 	uint64_t stored = 0;
+	//! How many of its blocks an index named, which a read lease may still refer to
+	uint64_t indexed = 0;
 	//! The first block leased below the file's size since the owner's last commit. Until the next, it and those after it
 	//! may hold an earlier file's bytes, which the owner has yet to zero.
 	uint64_t unsettled = UINT64_MAX;
@@ -100,10 +102,16 @@ private:
 	std::shared_ptr<ServedFile> HandleOf(Conn &conn, uint64_t handle);
 	void CloseHandle(Conn &conn, uint64_t handle);
 
-	//! Takes free blocks for the end of a file: those after its last block, then the smallest free area that has the
-	//! rest, or the largest areas where none has. Throws ENOSPC, and takes none, where the pool has fewer than 'count'
-	//! free.
+	//! The blocks that a lease can get, reserved ones included.
+	uint64_t FreeBlocks() const;
+	//! Takes free blocks for the end of a file: its reserved ones, then those after its last block, then the smallest
+	//! free area that has the rest, or the largest areas where none has. Throws ENOSPC, and takes none, where the pool
+	//! has fewer than 'count' free. Unless the file has a hole, which the client would have to zero, it gets up to
+	//! GRANT bytes more. Up to RESERVATION bytes after those are then reserved for it. Both are at most a sixteenth of
+	//! what is free. Where only reserved blocks are left, all reservations end.
 	std::vector<Range> Allocate(const ServedFile &file, uint64_t count);
+	//! Ends the file's reservation. The last close does, and a truncate that removes blocks.
+	void Unreserve(const ServedFile &file);
 	//! Frees blocks, or holds them while a read lease older than their release may still name them.
 	void Release(Range range);
 	//! Frees the held blocks no read lease can name any more.
@@ -111,7 +119,8 @@ private:
 	//! Increments the index version after a change to names, sizes or extents, and queues a reply to every watch.
 	void Changed();
 	//! Removes a file's blocks past the first `keep`. Those that the table on the drive names go to 'pending_free',
-	//! which WriteTable releases after the next table write; the others are released at once.
+	//! which WriteTable releases after the next table write; the others are released at once. Those that no index
+	//! named either, such as those of a grant that the file did not use, are free at once, whatever read leases there are.
 	void Drop(ServedFile &file, uint64_t keep);
 	void TruncateFile(ServedFile &file, uint64_t size);
 	//! A version no file of the pool has had.
@@ -148,6 +157,9 @@ private:
 	std::set<std::string> dirs;
 	Geometry geometry;
 	FreeSpace space;
+	//! The blocks after a file's last that no other file gets while there are others. Neither the client nor the table
+	//! on the drive knows of them. They are not in 'space'.
+	std::map<const ServedFile *, Range> reservations;
 	std::vector<Range> pending_free;
 	std::map<int, Conn> conns;
 	uint64_t next_handle = 1;

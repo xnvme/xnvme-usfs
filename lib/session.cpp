@@ -678,15 +678,21 @@ void File::Truncate(uint64_t new_size) {
 	WriteStage();
 	// The bytes past a smaller size may stay as they are: a later write past the end or a larger size zeroes them.
 	// The bytes up to a larger size read as zeros.
-	auto bs = session->block_size;
+	auto cut = [&](uint64_t to) {
+		session->client.Truncate(handle, to);
+		auto keep = (to + session->block_size - 1) / session->block_size;
+		Cut(extents, keep);
+		zeroed = std::min(zeroed, keep);
+	};
 	if (new_size > size) {
+		// The blocks not used yet are given back, so that the added range is a hole instead of up to 64 MiB of zeros
+		if (Blocks(extents) * session->block_size >= size + session->block_size) {
+			cut(size);
+		}
 		ZeroRange(size, new_size);
 	}
-	session->client.Truncate(handle, new_size);
+	cut(new_size);
 	stage_at = NO_STAGE;
-	auto keep = (new_size + bs - 1) / bs;
-	Cut(extents, keep);
-	zeroed = std::min(zeroed, keep);
 	size = new_size;
 	dirty = true;
 }

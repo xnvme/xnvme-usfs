@@ -86,7 +86,7 @@ The first request on a connection must be `HELLO`; any other request before
 | 1 | `HELLO` | protocol version (32 bits, 4), pool name | block size, data offset, members (a 32-bit count, then name and number of blocks each), the bytes of the cache's pages (0 for none) |
 | 2 | `OPEN` | name, flags (32 bits: 1 create, 2 truncate, 4 exclusive) | handle, size, extents, modified (8 bits: 1 when the request created or truncated the file) |
 | 3 | `CLOSE` | handle, size | none |
-| 4 | `LEASE` | handle, number of blocks (1 or more) | the new ranges (a 32-bit count, then first physical block and number of blocks each) |
+| 4 | `LEASE` | handle, number of blocks (1 or more) | the new ranges, which may have more blocks than asked for (a 32-bit count, then first physical block and number of blocks each) |
 | 5 | `COMMIT` | handle, size | none |
 | 6 | `TRUNCATE` | handle, size | none |
 | 7 | `STAT` | name | kind (8 bits: 0 none, 1 file, 2 directory), size, version of the contents |

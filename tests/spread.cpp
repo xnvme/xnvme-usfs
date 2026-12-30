@@ -120,6 +120,7 @@ int main(int argc, char **argv) {
 		// The space before the end of the zone goes to another file, so that the file's first half is in the first zone
 		auto front = other.Open("front", create);
 		other.Lease(front.handle, zone - N / 2);
+		other.Close(front.handle, (zone - N / 2) * session->block_size);
 		auto got = WriteAndRead(*session, "over", N * session->block_size);
 		auto extents = ExtentsOf(other, "over");
 		CHECK(extents.size() == 1 && extents[0].physical == zone - N / 2 && extents[0].count == N);
@@ -130,7 +131,6 @@ int main(int argc, char **argv) {
 		}
 		CHECK(past > N / 2 * session->block_size);
 		other.Remove("front");
-		other.Close(front.handle, 0);
 		session->Remove("over");
 		CHECK(FreeBlocks(other) == geometry.Blocks());
 

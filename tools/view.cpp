@@ -296,7 +296,7 @@ struct Server::ViewOps {
 		memset(&out, 0, sizeof(out));
 		out.st.bsize = out.st.frsize = 4096;
 		out.st.blocks = srv.geometry.Blocks() * (srv.sb.block_size / 4096);
-		out.st.bfree = out.st.bavail = srv.space.Total() * (srv.sb.block_size / 4096);
+		out.st.bfree = out.st.bavail = srv.FreeBlocks() * (srv.sb.block_size / 4096);
 		out.st.files = srv.files.size();
 		out.st.namelen = MAX_FILE_NAME;
 		ufuse_req_reply(req, &out, sizeof(out));

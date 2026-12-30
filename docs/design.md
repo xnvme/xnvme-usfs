@@ -255,6 +255,15 @@ it is spread over. The address space of a pool with drives of different sizes
 ends with a part that only the larger drives have, which has their bandwidth
 only.
 
+Files that grow at the same time would otherwise take turns at every block, so
+the server reserves the 1 GiB after a growing file for it, or a sixteenth of the
+free space when that is less. Other files get reserved blocks when no others are
+free, so a reservation never causes `ENOSPC`. The client gets the blocks in
+grants of up to 64 MiB, and a grant can cause `ENOSPC`: the server cannot take it
+back while the file is open, since the client may be writing to it, and an engine
+may keep a file open for as long as it runs. A file that is opened and closed
+without a write gets neither.
+
 The table is large where the free space is fragmented and files consist of many
 short extents. The worst case, an extent for each block, is 92 MB for 1 TB of
 data, all of which a sync writes. xnvme usfs does not defragment.

@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
 		CHECK(a != nullptr);
 		if (a) {
 			CHECK(a->size == 2 * block + 5);
-			CHECK(a->extents == leased);
+			CHECK(a->extents == Clip(leased, 3));
 		}
 		CHECK(ix.block_size == block);
 		CHECK(ix.members.size() == writer.Pool().members.size());
@@ -100,6 +100,8 @@ int main(int argc, char **argv) {
 		Write(writer, "index/b", 1, 1);
 		watch.join();
 		CHECK(recalled > ix.version);
+		// The read lease does not hold what the file got and did not use, since no index named it
+		CHECK(FreeBlocks(writer) == blocks - 4);
 
 		auto free_before = FreeBlocks(writer);
 		writer.Remove("index/a");
