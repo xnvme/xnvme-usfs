@@ -37,11 +37,13 @@ file's last extent is a hole until a write leases extents for it.
 ## Allocation over the members
 
 The server allocates the extents of a lease one at a time. Each extent is the
-lowest free extent of the member with the most free extents. Among members
-with equally many free extents, the server selects the member with the lowest
-index. With members of equal size and equal free space, consecutive extents of
-a file are therefore on consecutive members, and a file of N or more extents
-has extents on all N members. A lease of more extents than the pool has free
+lowest free extent of the member that has the largest share of its extents
+free. Among members with equal shares, the server selects the member with the
+lowest index. With N members of equal size and equal free space, consecutive
+extents of a file are therefore on consecutive members, and a file of N or more
+extents has extents on all N members. Members of unequal sizes fill at the same
+rate: in an empty pool of a 1 TB member and a 2 TB member, a large file has one
+third of its extents on the first member and two thirds on the second. A lease of more extents than the pool has free
 fails with `ENOSPC` and allocates none.
 
 The server leases an extent without clearing it, so the extent holds what an

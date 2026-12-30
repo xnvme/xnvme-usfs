@@ -5,7 +5,7 @@ doc: |
   Run the adapters' test suites in a QEMU guest with emulated NVMe controllers, first through uPCIe and HOMI,
   then through the kernel's backends.
 
-  The workflow boots the guest of systems-devenv with an IOMMU and three controllers, records the system, and binds
+  The workflow boots the guest of systems-devenv with an IOMMU and four controllers, records the system, and binds
   the controllers to vfio-pci inside the guest. From the tree that workflows/xnvme-usfs-build.yaml built on this host,
   it copies the prefix of xNVMe and xnvme usfs and the adapters' binaries and test data into the guest. It starts
   'xnvme homi serve' on the controllers and runs each suite as one step, on a pool with the first two controllers as

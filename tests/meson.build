@@ -17,6 +17,7 @@ if get_option('tests')
     'hold': 'hold.cpp',
     'crash': 'crash.cpp',
     'turns': 'turns.cpp',
+    'spread': 'spread.cpp',
   }
     executable(
       'xnvme-test-usfs-' + name,

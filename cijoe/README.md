@@ -57,12 +57,13 @@ step builds gflags v2.2.2 into the tree.
 
 The workflow `xnvme-usfs-guest` runs the test suites of the adapters through
 uPCIe and HOMI without a physical drive. It boots the QEMU guest of
-systems-devenv, Ubuntu 26.10, with an IOMMU and three emulated NVMe controllers.
+systems-devenv, Ubuntu 26.10, with an IOMMU and four emulated NVMe controllers.
 The members of the pool are the first two. The third is for the suite
 `few-queues` and grants three I/O queues, one for HOMI's server and two for
-clients. All three are bound to vfio-pci inside the guest and
-served by `xnvme homi serve`. `xnvme usfs serve`, DuckDB and RocksDB are clients
-of that HOMI server.
+clients. The fourth is smaller than the first two, and the suite `server` makes
+a pool of the first two and the fourth. All four are bound to vfio-pci inside
+the guest and served by `xnvme homi serve`. `xnvme usfs serve`, DuckDB and
+RocksDB are clients of that HOMI server.
 
 The prefix of xNVMe, the binaries and the test data come from a tree that
 `xnvme-usfs-build` built in xNVMe's image with its dependencies for Ubuntu
@@ -138,5 +139,5 @@ reduced to what `test_fs.py` uses. `configs/test-fs.toml` holds the devices
 of xNVMe's QEMU guest that carry the label `fs`.
 
 No workflow and no CI job runs these cases. The guest of `xnvme-usfs-guest`
-has three controllers, fewer than `configs/test-fs.toml` names, and its root
+has four controllers, fewer than `configs/test-fs.toml` names, and its root
 account is locked.
