@@ -100,6 +100,68 @@ int main(int argc, char **argv) {
 		}).join();
 		Reap(true);
 		Expect(*file, false, 'e', "written by a thread whose queues went before its writes were reaped");
+
+		// A write behind that a full pool has no extent for fails in the call that makes it, and not in one on another
+		// file or, after the thread has exited, nowhere
+		auto rest = session->Open("behind/rest", opts);
+		auto none = session->Open("behind/none", opts);
+		::xnvme_usfs_open_opts again = {};
+		// The last byte of a file as large as what is free leases all of it
+		auto info = session->Info();
+		uint64_t size = 0;
+		for (auto &m : info.members) {
+			size += m.free_extents * info.pool.extent_size;
+		}
+		rest->Truncate(size);
+		rest->Write("f", 1, size - 1);
+		std::thread([&]() {
+			try {
+				Fill(none, 'g');
+				fprintf(stderr, "behind_test: a write behind to a full pool did not fail\n");
+				failures++;
+			} catch (duckdb::IOException &) { // NOLINT: what the test asks for
+			}
+			Reap(true);
+		}).join();
+		try {
+			Overlay o(*none, SLOT, 0);
+			fprintf(stderr, "behind_test: a read of a range whose write failed did not fail\n");
+			failures++;
+		} catch (duckdb::IOException &) { // NOLINT: what the test asks for
+		}
+		Overlay beside(*none, SLOT, SLOT);
+		std::weak_ptr<const void> id = none->IdShare();
+		none->Close();
+		none.reset();
+		if (id.expired()) {
+			fprintf(stderr, "behind_test: the write that failed does not hold the file's Id()\n");
+			failures++;
+		}
+		none = session->Open("behind/none", again);
+		try {
+			Overlay o(*none, SLOT, 0);
+			fprintf(stderr, "behind_test: a handle opened later does not know of the write that failed\n");
+			failures++;
+		} catch (duckdb::IOException &) { // NOLINT: what the test asks for
+		}
+		none->Truncate(0);
+		Truncated(*none, 0);
+		Overlay emptied(*none, SLOT, 0);
+		rest->Close();
+		session->Remove("behind/rest");
+		Fill(none, 'h');
+		Reap(true);
+		Expect(*none, true, 'h', "written after a write that failed");
+
+		session->Mkdir("behind/dir");
+		auto removed = session->Open("behind/dir/f", opts);
+		session->Rmdir("behind/dir");
+		session->Mkdir("behind/dir");
+		auto made = session->Open("behind/dir/f", opts);
+		if (made->Id() == removed->Id()) {
+			fprintf(stderr, "behind_test: a file has the Id() of one removed with its directory\n");
+			failures++;
+		}
 	} catch (std::system_error &err) {
 		fprintf(stderr, "behind_test: %s\n", err.what());
 		return 1;

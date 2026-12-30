@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstddef>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -83,8 +84,13 @@ public:
 	void Mkdir(const std::string &name) {
 		Checked([&]() { session.mkdir(name); });
 	}
+	//! Removes the files in the directory as well, as Remove() does.
 	void Rmdir(const std::string &name) {
+		std::lock_guard<std::mutex> guard(ids_lock);
 		Checked([&]() { session.rmdir(name); });
+		for (auto it = ids.begin(); it != ids.end();) {
+			it = it->first.compare(0, name.size() + 1, name + "/") == 0 ? ids.erase(it) : std::next(it);
+		}
 	}
 	//! The name's next file is another one: a File still open on the removed one no longer shares its Id().
 	void Remove(const std::string &name) {
@@ -207,6 +213,10 @@ public:
 	//! The same for every File open on one file of the pool, and for no other.
 	const void *Id() const {
 		return id.get();
+	}
+	//! Id() with a share in it: while it is held, a file opened by the name later has the same Id().
+	std::shared_ptr<const void> IdShare() const {
+		return id;
 	}
 	//! The generated handle, which starts a request: Handle().submit(request, ...)
 	::xnvme_usfs::file &Handle() {
