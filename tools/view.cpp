@@ -248,7 +248,7 @@ struct Server::ViewOps {
 				uint64_t index = off / sb.extent_size;
 				uint64_t within = off % sb.extent_size;
 				uint64_t piece = std::min(want - done, sb.extent_size - within);
-				if (index < file.extents.size()) {
+				if (index < std::min<uint64_t>(file.unsettled, file.extents.size())) {
 					auto e = file.extents[index];
 					srv.pool->GetMember(ExtentMember(e)).Read(data.data() + done, piece, ExtentOffset(sb, e) + within);
 				}

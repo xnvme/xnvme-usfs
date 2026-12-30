@@ -272,6 +272,12 @@ the Write Zeroes command where the controller has it. The bytes past the end
 of a file are not zeroed, and a truncate that makes a file smaller writes
 nothing.
 
+A client can exit after such a lease and before it has zeroed the extents. The
+extents that a client leases below the size of a file therefore do not count as
+part of the file until the client's next commit or close: the table, the index
+and the FUSE view omit them, and `xnvme usfs serve` frees them when the client
+exits. The data that the client wrote there since its last sync is then lost.
+
 An append, the common case, starts at the end of the file and leaves no gap,
 so it costs no zeroing. Zeroing an extent when it is leased, as the server
 did before, writes each extent twice on a drive without Write Zeroes: once

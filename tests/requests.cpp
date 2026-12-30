@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //
 // Requests that 'xnvme usfs serve' fails, and what they leave: a client that sends part of a request delays no other, a
-// file is no directory, a size has a limit, the extents of a truncated file can be leased at once, and when the
+// file is no directory, a size has a limit, extents that a client leased into a hole and did not commit go with it, the extents of a truncated file can be leased at once, and when the
 // table has no room for another name, the files committed before can still be committed and removed. Run beside the
 // server of an empty pool with XNVME_USFS_SOCKET_DIR set. VIEW is where the server has its view, if it has one: a file
 // open there has its new size at once when another is renamed onto it and when a client opens it with truncate.
@@ -115,6 +115,59 @@ static void Sizes(Client &c) {
 	c.Remove("sized");
 }
 
+//! Opens a file whose owner has just exited, which the server may learn only after this request.
+static Opened OpenAfterExit(Client &c, const std::string &name) {
+	for (int i = 0;; i++) {
+		try {
+			return c.Open(name, {});
+		} catch (Error &err) {
+			if (err.Code() != EBUSY || i == 1000) {
+				throw;
+			}
+			usleep(10000);
+		}
+	}
+}
+
+static void Uncommitted(Client &c, const std::string &socket_path, const std::string &pool) {
+	auto es = c.Pool().extent_size;
+	auto before = FreeExtents(c);
+	{
+		Client exits(socket_path, pool);
+		auto o = exits.Open("hole", OpenOptions{true, false, false});
+		exits.Lease(o.handle, 1);
+		exits.Truncate(o.handle, 4 * es);
+		exits.Commit(o.handle, 4 * es);
+		exits.Lease(o.handle, 2);
+		// Another handle's close says nothing about them
+		exits.Close(exits.Open("hole", {}).handle, 4 * es);
+	}
+	auto o = OpenAfterExit(c, "hole");
+	CHECK(o.size == 4 * es);
+	CHECK(o.extents.size() == 1);
+	c.Lease(o.handle, 2);
+	c.Close(o.handle, o.size);
+	o = c.Open("hole", {});
+	CHECK(o.extents.size() == 3);
+	c.Close(o.handle, o.size);
+	{
+		// The truncate removes the extents leased into the hole, and those after it are appended
+		Client exits(socket_path, pool);
+		auto again = exits.Open("hole", {});
+		exits.Truncate(again.handle, 0);
+		exits.Truncate(again.handle, 4 * es);
+		exits.Lease(again.handle, 1);
+		exits.Truncate(again.handle, 0);
+		exits.Lease(again.handle, 3);
+		exits.Truncate(again.handle, 3 * es);
+	}
+	o = OpenAfterExit(c, "hole");
+	CHECK(o.extents.size() == 3);
+	c.Close(o.handle, o.size);
+	c.Remove("hole");
+	CHECK(FreeExtents(c) == before);
+}
+
 static void Truncated(Client &c) {
 	auto o = c.Open("full", OpenOptions{true, false, false});
 	uint64_t all = 0;
@@ -206,6 +259,7 @@ int main(int argc, char **argv) {
 		PartOfARequest(c, socket);
 		Names(c);
 		Sizes(c);
+		Uncommitted(c, socket, argv[1]);
 		Truncated(c);
 		FullTable(c);
 	} catch (Error &err) {
