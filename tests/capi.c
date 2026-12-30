@@ -203,6 +203,100 @@ fail_then_exit(void *arg)
 	return NULL;
 }
 
+/**
+ * The generation of the pool's table, which each commit advances
+ */
+static uint64_t
+generation_of(struct xnvme_usfs_session *s)
+{
+	struct xnvme_usfs_info info = {0};
+
+	CHECK(xnvme_usfs_info(s, &info) == 0);
+
+	return info.generation;
+}
+
+struct race {
+	struct xnvme_usfs_session *s;
+	struct xnvme_usfs_file *f;
+	uint64_t end;
+	int rounds;
+	int wrong;
+	pthread_barrier_t start, stop;
+};
+
+static void
+spin(int n)
+{
+	for (volatile int i = 0; i < n; i++) {
+	}
+}
+
+/**
+ * Opens and closes "capi/race" while the other thread closes its last handle
+ */
+static void *
+reopen(void *arg)
+{
+	struct race *r = arg;
+
+	for (int i = 0; i < r->rounds; i++) {
+		struct xnvme_usfs_file *f = NULL;
+
+		pthread_barrier_wait(&r->start);
+		spin((i * 7919) % 100000);
+		if (xnvme_usfs_open(r->s, "capi/race", NULL, &f) || xnvme_usfs_size(f) != 3000) {
+			r->wrong++;
+		}
+		if (f) {
+			xnvme_usfs_close(f);
+		}
+		pthread_barrier_wait(&r->stop);
+	}
+	return NULL;
+}
+
+/**
+ * Creates "capi/from" as soon as the main thread's rename or removal of it lets it
+ */
+static void *
+create_again(void *arg)
+{
+	struct race *r = arg;
+	struct xnvme_usfs_open_opts fresh = {.create = 1, .exclusive = 1};
+
+	for (int i = 0; i < r->rounds; i++) {
+		pthread_barrier_wait(&r->start);
+		r->f = NULL;
+		spin((i * 7919) % 3000);
+		if (xnvme_usfs_open(r->s, "capi/from", &fresh, &r->f) == 0 && xnvme_usfs_pwrite(r->f, "new", 3, 0) != 3) {
+			r->wrong++;
+		}
+		pthread_barrier_wait(&r->stop);
+	}
+	return NULL;
+}
+
+/**
+ * Appends ten bytes to 'f' as soon as the other thread's write has moved its end to 'end'
+ */
+static void *
+append_at_end(void *arg)
+{
+	struct race *r = arg;
+
+	for (int i = 0; i < r->rounds; i++) {
+		pthread_barrier_wait(&r->start);
+		while ((uint64_t)xnvme_usfs_size(r->f) != r->end) {
+		}
+		if (xnvme_usfs_pwrite(r->f, "0123456789", 10, r->end) != 10) {
+			r->wrong++;
+		}
+		pthread_barrier_wait(&r->stop);
+	}
+	return NULL;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1046,9 +1140,27 @@ main(int argc, char **argv)
 		struct xnvme_usfs_stat st;
 		uint64_t rem = 0, ver = 0;
 		uint32_t cnt = 0;
+		char got_path[512];
 
 		CHECK(xnvme_usfs_connect(argv[1], dir, "nope", 0, &t) == -ENOTSUP && t == NULL);
 		CHECK(strstr(xnvme_usfs_errmsg(), "'nope'") != NULL);
+
+		// A connection the server refuses is closed: the next descriptor has the number it had before
+		{
+			char other[512];
+			int first = open("/dev/null", O_RDONLY), next;
+
+			close(first);
+			snprintf(other, sizeof(other), "%s/other.sock", dir);
+			unlink(other);
+			snprintf(got_path, sizeof(got_path), "%s/%s.sock", dir, argv[1]);
+			CHECK(symlink(got_path, other) == 0);
+			CHECK(xnvme_usfs_connect("other", dir, NULL, homi ? (uint32_t)strtoul(homi, NULL, 10) : 0, &t) < 0);
+			CHECK(unlink(other) == 0);
+			next = open("/dev/null", O_RDONLY);
+			CHECK(next == first);
+			close(next);
+		}
 
 		CHECK(xnvme_usfs_connect(NULL, dir, NULL, 0, &t) == -EINVAL);
 		CHECK(strstr(xnvme_usfs_errmsg(), "xnvme_usfs_connect: 'pool' is NULL") != NULL);
@@ -1070,6 +1182,182 @@ main(int argc, char **argv)
 		CHECK(xnvme_usfs_rename(s, "capi/data", NULL) == -EINVAL);
 		CHECK(strstr(xnvme_usfs_errmsg(), "xnvme_usfs_rename: 'to' is NULL") != NULL);
 		CHECK(xnvme_usfs_info(s, NULL) == -EINVAL);
+	}
+
+	// A sync commits an open that created or truncated the file, and a write that was in flight at
+	// the last sync, each of which advances the table's generation
+	{
+		struct xnvme_usfs_file *g = NULL;
+		struct xnvme_usfs_req *req = NULL;
+		unsigned char *mib = calloc(1, MIB);
+		uint64_t gen = generation_of(s);
+
+		CHECK(xnvme_usfs_open(s, "capi/synced", &CREATE, &g) == 0);
+		CHECK(g && xnvme_usfs_fsync(g) == 0);
+		CHECK(generation_of(s) > gen);
+		CHECK(g && xnvme_usfs_pwrite(g, mib, MIB, 0) == MIB);
+		CHECK(g && xnvme_usfs_close(g) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/synced", &REPLACE, &g) == 0);
+		gen = generation_of(s);
+		CHECK(g && xnvme_usfs_fsync(g) == 0);
+		CHECK(generation_of(s) > gen);
+		gen = generation_of(s);
+		CHECK(g && xnvme_usfs_fsync(g) == 0);
+		CHECK(generation_of(s) == gen);
+
+		// So does the first sync of a handle, for what an earlier one wrote and closed without a sync
+		CHECK(g && xnvme_usfs_pwrite(g, mib, MIB, 0) == MIB);
+		CHECK(g && xnvme_usfs_close(g) == 0);
+		CHECK(xnvme_usfs_open(s, "capi/synced", NULL, &g) == 0);
+		gen = generation_of(s);
+		CHECK(g && xnvme_usfs_fsync(g) == 0);
+		CHECK(generation_of(s) > gen);
+		CHECK(g && xnvme_usfs_ftruncate(g, 0) == 0);
+
+		// A write of no bytes past the end leaves the size
+		CHECK(g && xnvme_usfs_pwrite(g, mib, 0, 5000) == 0);
+		CHECK(g && xnvme_usfs_size(g) == 0);
+
+		CHECK(g && xnvme_usfs_pwrite(g, mib, MIB, 0) == MIB);
+		CHECK(xnvme_usfs_req_new(&req) == 0);
+		CHECK(g && xnvme_usfs_submit(g, req, 1, mib, MIB, 0) == 0);
+		CHECK(g && xnvme_usfs_fsync(g) == 0);
+		CHECK(xnvme_usfs_wait(req) == MIB);
+		gen = generation_of(s);
+		CHECK(g && xnvme_usfs_fsync(g) == 0);
+		CHECK(generation_of(s) > gen);
+		xnvme_usfs_req_free(req);
+		CHECK(g && xnvme_usfs_close(g) == 0);
+		CHECK(xnvme_usfs_remove(s, "capi/synced") == 0);
+		free(mib);
+	}
+
+	// An open that meets the close of the file's last handle finds what that handle left
+	{
+		struct race r = {.s = s, .rounds = 5000};
+		struct xnvme_usfs_stat st = {0};
+		pthread_t thread;
+		char bytes[3000];
+		int lost = 0;
+
+		memset(bytes, 'x', sizeof(bytes));
+		pthread_barrier_init(&r.start, NULL, 2);
+		pthread_barrier_init(&r.stop, NULL, 2);
+		CHECK(pthread_create(&thread, NULL, reopen, &r) == 0);
+		for (int i = 0; i < r.rounds; i++) {
+			struct xnvme_usfs_file *g = NULL;
+
+			CHECK(xnvme_usfs_open(s, "capi/race", &REPLACE, &g) == 0);
+			CHECK(g && xnvme_usfs_pwrite(g, bytes, 3000, 0) == 3000);
+			pthread_barrier_wait(&r.start);
+			spin((i * 104729) % 3000);
+			CHECK(g && xnvme_usfs_close(g) == 0);
+			pthread_barrier_wait(&r.stop);
+			CHECK(xnvme_usfs_stat(s, "capi/race", &st) == 0);
+			lost += st.size != 3000;
+		}
+		CHECK(pthread_join(thread, NULL) == 0);
+		CHECK(!lost);
+		CHECK(!r.wrong);
+		CHECK(xnvme_usfs_remove(s, "capi/race") == 0);
+	}
+
+	// An open that meets the rename or the removal of its name gets the old file or a new one, and the names
+	// lead to the same files afterwards
+	{
+		struct race r = {.s = s, .rounds = 200};
+		int wrong = 0, made = 0;
+		pthread_t thread;
+
+		pthread_barrier_init(&r.start, NULL, 2);
+		pthread_barrier_init(&r.stop, NULL, 2);
+		CHECK(pthread_create(&thread, NULL, create_again, &r) == 0);
+		for (int i = 0; i < r.rounds; i++) {
+			struct xnvme_usfs_file *g = NULL;
+			char got[4] = {0};
+
+			CHECK(xnvme_usfs_open(s, "capi/from", &REPLACE, &g) == 0);
+			CHECK(g && xnvme_usfs_pwrite(g, "old!", 4, 0) == 4);
+			CHECK(g && xnvme_usfs_close(g) == 0);
+			pthread_barrier_wait(&r.start);
+			if (i % 2) {
+				CHECK(xnvme_usfs_rename(s, "capi/from", "capi/to") == 0);
+			} else {
+				CHECK(xnvme_usfs_remove(s, "capi/from") == 0);
+			}
+			pthread_barrier_wait(&r.stop);
+			if (i % 2) {
+				g = NULL;
+				CHECK(xnvme_usfs_open(s, "capi/to", NULL, &g) == 0);
+				wrong += !g || xnvme_usfs_pread(g, got, 4, 0) != 4 || memcmp(got, "old!", 4);
+				CHECK(g && xnvme_usfs_close(g) == 0);
+			}
+			if (r.f) {
+				made++;
+				g = NULL;
+				CHECK(xnvme_usfs_open(s, "capi/from", NULL, &g) == 0);
+				wrong += !g || xnvme_usfs_size(g) != 3;
+				CHECK(g && xnvme_usfs_close(g) == 0);
+				CHECK(xnvme_usfs_close(r.f) == 0);
+			}
+		}
+		CHECK(pthread_join(thread, NULL) == 0);
+		CHECK(made);
+		CHECK(!wrong);
+		CHECK(!r.wrong);
+		xnvme_usfs_remove(s, "capi/from");
+		CHECK(xnvme_usfs_remove(s, "capi/to") == 0);
+	}
+
+	// Names of the full length; test_trace reads the line that the rename leaves in the trace
+	{
+		char from[XNVME_USFS_NAME_MAX + 1], to[XNVME_USFS_NAME_MAX + 1];
+		struct xnvme_usfs_file *g = NULL;
+
+		memset(from, 'a', sizeof(from) - 1);
+		memset(to, 'b', sizeof(to) - 1);
+		from[sizeof(from) - 1] = to[sizeof(to) - 1] = '\0';
+		CHECK(xnvme_usfs_open(s, from, &REPLACE, &g) == 0);
+		CHECK(g && xnvme_usfs_close(g) == 0);
+		CHECK(xnvme_usfs_rename(s, from, to) == 0);
+		CHECK(xnvme_usfs_remove(s, to) == 0);
+	}
+
+	// A write past the end that ends inside a block, and an append after it from another thread,
+	// both keep their bytes in that block
+	{
+		uint64_t bs = xnvme_usfs_block_size(s), n = bs + bs / 2 + 3;
+		struct race r = {.s = s, .end = bs + n, .rounds = 2000};
+		char *first = malloc(2 * bs), *over = malloc(n), *got = malloc(3 * bs);
+		pthread_t thread;
+		int wrong = 0;
+
+		memset(first, 'o', 2 * bs);
+		CHECK(xnvme_usfs_open(s, "capi/tail", &REPLACE, &r.f) == 0);
+		pthread_barrier_init(&r.start, NULL, 2);
+		pthread_barrier_init(&r.stop, NULL, 2);
+		CHECK(pthread_create(&thread, NULL, append_at_end, &r) == 0);
+		for (int i = 0; i < r.rounds; i++) {
+			memset(over, 'a' + i % 26, n);
+			CHECK(xnvme_usfs_ftruncate(r.f, 0) == 0);
+			CHECK(xnvme_usfs_pwrite(r.f, first, 2 * bs, 0) == (ssize_t)(2 * bs));
+			pthread_barrier_wait(&r.start);
+			CHECK(xnvme_usfs_pwrite(r.f, over, n, bs) == (ssize_t)n);
+			pthread_barrier_wait(&r.stop);
+			CHECK(xnvme_usfs_fsync(r.f) == 0);
+			memset(got, 0, 3 * bs);
+			wrong += xnvme_usfs_pread(r.f, got, 3 * bs, 0) != (ssize_t)(r.end + 10) ||
+				 memcmp(got, first, bs) || memcmp(got + bs, over, n) ||
+				 memcmp(got + r.end, "0123456789", 10);
+		}
+		CHECK(pthread_join(thread, NULL) == 0);
+		CHECK(!wrong);
+		CHECK(!r.wrong);
+		CHECK(xnvme_usfs_close(r.f) == 0);
+		CHECK(xnvme_usfs_remove(s, "capi/tail") == 0);
+		free(first);
+		free(over);
+		free(got);
 	}
 
 	// A thread's I/O as it exits, after its thread_local objects are destroyed, reaches the drive

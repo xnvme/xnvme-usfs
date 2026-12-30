@@ -14,13 +14,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <unistd.h>
 
 namespace xnvme_usfs {
 
 File::File(std::shared_ptr<Session> session_p, std::string name_p, Opened opened)
     : session(std::move(session_p)), handle(opened.handle), name(std::move(name_p)), size(opened.size),
-      extents(std::move(opened.extents)), modified(opened.modified) {
+      extents(std::move(opened.extents)), zeroed(extents.size()), modified(opened.modified) {
 }
 
 File::~File() {
@@ -34,10 +35,7 @@ File::~File() {
 	if (stage) {
 		session->DmaMember().FreeDma(stage);
 	}
-	try {
-		session->client.Close(handle, size);
-	} catch (...) { // NOLINT: a destructor cannot report; the server reclaims the handle when the connection ends
-	}
+	session->Closed(*this);
 }
 
 std::string File::Name() {
@@ -95,6 +93,16 @@ static void RequestDone(Completion *c, void *arg) {
 	r->done = true;
 }
 
+//! Waits until no command of the calling thread uses the request, after a failure.
+static void Settle(Request &r) {
+	for (auto m : r.members) {
+		try {
+			m->Finish();
+		} catch (Error &) { // NOLINT: the caller reports the first failure
+		}
+	}
+}
+
 void File::Submit(Request &r) {
 	XNVME_USFS_TRACE(r.op == Io::READ ? "submit_read" : "submit_write", Name(), r.offset, r.nbytes);
 	Start(r);
@@ -117,10 +125,12 @@ void File::Start(Request &r) {
 	try {
 		session->client.RequireServer();
 		std::vector<Piece> pieces;
+		std::unique_lock<std::mutex> guard(lock);
+		// Whether 'lock' is kept until the writes are started
+		bool keep = false;
 		{
-			std::lock_guard<std::mutex> guard(lock);
 			uint64_t bs = session->block_size;
-			if (r.op == Io::WRITE && !r.direct) {
+			if (r.op == Io::WRITE && !r.direct && r.nbytes) {
 				Modify();
 				writing++;
 				r.writing = &writing;
@@ -152,7 +162,10 @@ void File::Start(Request &r) {
 					memcpy(static_cast<uint8_t *>(r.buf) + stored, stage + (r.offset + stored - stage_at),
 					       r.result - stored);
 				}
-			} else if (r.nbytes && r.offset == size + Pending() &&
+			} else if (!r.nbytes) {
+				// A write of no bytes past the end does not move it
+				r.result = 0;
+			} else if (r.offset == size + Pending() &&
 			           (Pending() || size % bs || r.nbytes % bs || Held(r.nbytes))) {
 				LoadStage();
 				Stage(static_cast<const uint8_t *>(r.buf), r.nbytes);
@@ -178,10 +191,16 @@ void File::Start(Request &r) {
 					ZeroRange(size, r.offset);
 				}
 				size = std::max(size, r.offset + r.nbytes);
+				// An append from another thread reads the block holding the end before it adds to it, so it waits until
+				// this write, which BeginWrite completes where it covers a block in part, is on the drive
+				keep = (r.offset + r.nbytes) % bs != 0;
 				dirty = true;
 				r.result = r.nbytes;
 				pieces = Pieces(r.result, r.offset);
 			}
+		}
+		if (!keep) {
+			guard.unlock();
 		}
 		auto bytes = static_cast<uint8_t *>(r.buf);
 		uint64_t at = 0;
@@ -202,18 +221,16 @@ void File::Start(Request &r) {
 			at += p.nbytes;
 		}
 		Begin(r, pieces);
+		if (keep) {
+			guard.unlock();
+		}
 		// xNVMe's upcie queues hold a command until polled, so polling here starts the commands before the caller waits
 		for (auto m : r.members) {
 			m->Reap();
 		}
 	} catch (Error &err) {
 		// The commands already started write into the caller's buffer, so they must complete before the request does
-		for (auto m : r.members) {
-			try {
-				m->Finish();
-			} catch (Error &) { // NOLINT: the request reports the first failure, below
-			}
-		}
+		Settle(r);
 		if (!r.completion.status) {
 			r.completion.status = err.Code() ? err.Code() : EIO;
 			r.completion.why = err.what();
@@ -348,14 +365,36 @@ Stat File::StatOpen() {
 
 void File::LeaseTo(uint64_t end) {
 	uint64_t need = (end + session->extent_size - 1) / session->extent_size;
-	uint64_t had = extents.size();
-	while (extents.size() < need) {
-		auto count = std::min<uint64_t>(need - extents.size(), MAX_LEASE);
-		auto got = session->client.Lease(handle, uint32_t(count));
-		extents.insert(extents.end(), got.begin(), got.end());
+	std::exception_ptr failure;
+	try {
+		while (extents.size() < need) {
+			auto count = std::min<uint64_t>(need - extents.size(), MAX_LEASE);
+			auto got = session->client.Lease(handle, uint32_t(count));
+			extents.insert(extents.end(), got.begin(), got.end());
+		}
+	} catch (Error &) {
+		// The extents leased before the failure stay the file's
+		failure = std::current_exception();
 	}
-	if (extents.size() > had) {
-		ZeroRange(had * session->extent_size, size);
+	if (extents.size() > zeroed) {
+		uint64_t kept = zeroed * session->extent_size;
+		try {
+			ZeroRange(kept, size);
+		} catch (Error &) {
+			// The range has no data yet. Given back, its extents read as zeros again and not as an earlier file
+			extents.resize(zeroed);
+			session->client.Truncate(handle, kept);
+			session->client.Truncate(handle, size);
+			// The first of the two lowered the size that the next table has for the file, whoever has it written
+			dirty = true;
+			session->SyncMembers();
+			session->client.Commit(handle, size);
+			throw;
+		}
+		zeroed = extents.size();
+	}
+	if (failure) {
+		std::rethrow_exception(failure);
 	}
 }
 
@@ -550,6 +589,16 @@ void Wait(Request &r) {
 	    WaitClass(r.nbytes), [](void *arg) { return Poll(*static_cast<Request *>(arg)); }, &r);
 }
 
+//! Wait for a request on the caller's stack: commands still in flight where polling fails would write to it later.
+static void WaitOrSettle(Request &r) {
+	try {
+		Wait(r);
+	} catch (Error &) {
+		Settle(r);
+		throw;
+	}
+}
+
 uint64_t File::Read(void *buffer, uint64_t nbytes, uint64_t offset, bool uncached) {
 	Request r;
 	r.op = Io::READ;
@@ -559,7 +608,7 @@ uint64_t File::Read(void *buffer, uint64_t nbytes, uint64_t offset, bool uncache
 	r.offset = offset;
 	XNVME_USFS_TRACE("read", Name(), offset, nbytes);
 	Start(r);
-	Wait(r);
+	WaitOrSettle(r);
 	if (r.status) {
 		Fail(r.status, "xnvme usfs: read of %llu bytes at %llu from '%s' failed: %s", (unsigned long long)nbytes,
 		     (unsigned long long)offset, Name().c_str(), r.completion.why.c_str());
@@ -575,7 +624,7 @@ void File::Write(const void *buffer, uint64_t nbytes, uint64_t offset) {
 	r.offset = offset;
 	XNVME_USFS_TRACE("write", Name(), offset, nbytes);
 	Start(r);
-	Wait(r);
+	WaitOrSettle(r);
 	if (r.status) {
 		Fail(r.status, "xnvme usfs: write of %llu bytes at %llu to '%s' failed: %s", (unsigned long long)nbytes,
 		     (unsigned long long)offset, Name().c_str(), r.completion.why.c_str());
@@ -589,10 +638,12 @@ void File::Sync() {
 	if (!dirty) {
 		return;
 	}
+	// A write in flight now may land after the flush, so the next sync flushes and commits again
+	bool more = writing > 0;
 	// The data must be on the drive before a map that names it is.
 	session->SyncMembers();
 	session->client.Commit(handle, size);
-	dirty = false;
+	dirty = more;
 }
 
 void File::Truncate(uint64_t new_size) {
@@ -610,6 +661,7 @@ void File::Truncate(uint64_t new_size) {
 	auto keep = (new_size + es - 1) / es;
 	if (extents.size() > keep) {
 		extents.resize(keep);
+		zeroed = std::min<uint64_t>(zeroed, keep);
 	}
 	size = new_size;
 	dirty = true;
@@ -694,68 +746,95 @@ void Session::Sample(const std::string &path) {
 
 std::shared_ptr<File> Session::Open(const std::string &name, const OpenOptions &opts) {
 	XNVME_USFS_TRACE("open", name, Encode(opts));
-	std::lock_guard<std::mutex> guard(files_lock);
-	auto it = files.find(name);
-	if (it != files.end()) {
-		auto file = it->second.lock();
-		if (file) {
-			if (opts.create && opts.exclusive) {
-				Fail(EEXIST, "xnvme usfs: '%s' exists", name.c_str());
-			}
-			if (opts.truncate) {
-				file->Truncate(0);
-			}
-			return file;
+	// Declared before the guard, as wherever a File is held here: the last one to go takes 'files_lock' in Closed
+	std::shared_ptr<File> file;
+	std::unique_lock<std::mutex> guard(files_lock);
+	file = OpenUnder(name, guard);
+	if (file) {
+		if (opts.create && opts.exclusive) {
+			Fail(EEXIST, "xnvme usfs: '%s' exists", name.c_str());
 		}
+		if (opts.truncate) {
+			file->Truncate(0);
+		}
+		return file;
 	}
-	auto file = std::make_shared<File>(shared_from_this(), name, client.Open(name, opts));
-	files[name] = file;
+	file = std::make_shared<File>(shared_from_this(), name, client.Open(name, opts));
+	files[name] = {file, file.get()};
 	return file;
 }
 
-std::shared_ptr<File> Session::Find(const std::string &name) {
+std::shared_ptr<File> Session::OpenUnder(const std::string &name, std::unique_lock<std::mutex> &guard) {
+	for (;;) {
+		auto it = files.find(name);
+		if (it == files.end()) {
+			return nullptr;
+		}
+		auto file = it->second.file.lock();
+		if (file) {
+			return file;
+		}
+		// Its last handle is gone, and Closed has yet to tell the server the file's size
+		closed.wait(guard);
+	}
+}
+
+void Session::Closed(File &file) {
 	std::lock_guard<std::mutex> guard(files_lock);
-	auto it = files.find(name);
-	return it == files.end() ? nullptr : it->second.lock();
+	try {
+		client.Close(file.handle, file.size);
+	} catch (...) { // NOLINT: a destructor cannot report; the server reclaims the handle when the connection ends
+	}
+	auto it = files.find(file.name);
+	if (it != files.end() && it->second.is == &file) {
+		files.erase(it);
+	}
+	closed.notify_all();
+}
+
+std::shared_ptr<File> Session::Find(const std::string &name) {
+	std::unique_lock<std::mutex> guard(files_lock);
+	return OpenUnder(name, guard);
 }
 
 Stat Session::StatName(const std::string &name) {
+	std::shared_ptr<File> file;
 	// Held over the request, so that no other thread opens the file and writes to it in between
-	std::lock_guard<std::mutex> guard(files_lock);
-	auto it = files.find(name);
-	auto file = it == files.end() ? nullptr : it->second.lock();
+	std::unique_lock<std::mutex> guard(files_lock);
+	file = OpenUnder(name, guard);
 	return file ? file->StatOpen() : client.StatName(name);
 }
 
-void Session::Forget(const std::string &name) {
+void Session::Remove(const std::string &name) {
 	std::lock_guard<std::mutex> guard(files_lock);
+	client.Remove(name);
 	files.erase(name);
 }
 
-void Session::ForgetUnder(const std::string &directory) {
+void Session::Rmdir(const std::string &directory) {
 	auto prefix = directory + "/";
 	std::lock_guard<std::mutex> guard(files_lock);
+	client.Rmdir(directory);
 	for (auto it = files.begin(); it != files.end();) {
 		it = it->first.compare(0, prefix.size(), prefix) == 0 ? files.erase(it) : std::next(it);
 	}
 }
 
-void Session::Renamed(const std::string &from, const std::string &to) {
+void Session::Rename(const std::string &from, const std::string &to) {
+	std::shared_ptr<File> file;
+	std::unique_lock<std::mutex> guard(files_lock);
+	file = OpenUnder(from, guard);
+	client.Rename(from, to);
 	// A rename onto itself changes nothing, and erasing 'to' would erase the file renamed
 	if (from == to) {
 		return;
 	}
-	std::lock_guard<std::mutex> guard(files_lock);
 	files.erase(to);
-	auto it = files.find(from);
-	if (it != files.end()) {
-		auto file = it->second;
-		files.erase(it);
-		files[to] = file;
-		if (auto f = file.lock()) {
-			std::lock_guard<std::mutex> named(f->lock);
-			f->name = to;
-		}
+	if (file) {
+		files.erase(from);
+		files[to] = {file, file.get()};
+		std::lock_guard<std::mutex> named(file->lock);
+		file->name = to;
 	}
 }
 

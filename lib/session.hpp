@@ -9,6 +9,7 @@
 #include "protocol.hpp"
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -107,7 +108,7 @@ public:
 	void Sync();
 	void Truncate(uint64_t new_size);
 	uint64_t Size();
-	//! The name the file has now: Session::Renamed changes it, on whichever thread renames.
+	//! The name the file has now: Session::Rename changes it, on whichever thread renames.
 	std::string Name();
 
 	//! A range of the file within one extent, or a hole past the last.
@@ -170,7 +171,11 @@ private:
 	std::string name;
 	uint64_t size;
 	std::vector<ExtentAddr> extents;
-	bool dirty = false;
+	//! How many of 'extents' hold zeros or data below 'size'; LeaseTo zeroes the others. Under 'lock'.
+	uint64_t zeroed;
+	//! Whether a sync has something to commit. The first one does, since what an earlier handle wrote and closed
+	//! without a sync is not committed. Under 'lock'.
+	bool dirty = true;
 	//! Whether no caller has read the version that the last Modify, or the open, gave the file. Under 'lock'.
 	bool modified;
 	//! Whether writes were in flight at the last StatOpen. They may land after what a caller read next, so the next
@@ -202,12 +207,11 @@ public:
 	std::shared_ptr<File> Find(const std::string &name);
 	//! What the pool has under 'name'; the size of a file open in this session is the size in this process.
 	xnvme_usfs::Stat StatName(const std::string &name);
-	//! Removes 'name' from the session's open files, after a removal done through the client. A File still open under
-	//! a name removed, or renamed onto, stays usable through its handles and is no longer found by name.
-	void Forget(const std::string &name);
-	//! As Forget, for every file under 'directory', which the server's RMDIR removed.
-	void ForgetUnder(const std::string &directory);
-	void Renamed(const std::string &from, const std::string &to);
+	//! These three change the names on the server and in the session with no open of a name in between. A File still
+	//! open under a name removed, or renamed onto, stays usable through its handles and is no longer found by name.
+	void Remove(const std::string &name);
+	void Rmdir(const std::string &directory);
+	void Rename(const std::string &from, const std::string &to);
 
 	Member &MemberOf(ExtentAddr extent) {
 		return *members[ExtentMember(extent)];
@@ -259,8 +263,23 @@ private:
 	//! Runs Sample when XNVME_USFS_STATS is set, until the Session is destroyed.
 	std::thread sampler;
 	std::atomic<bool> stop_sampling {false};
+	//! The File open under 'name', or null. Waits for one that is closing, so that what the server has for the name is
+	//! what the File left. The caller holds 'files_lock' as 'guard'.
+	std::shared_ptr<File> OpenUnder(const std::string &name, std::unique_lock<std::mutex> &guard);
+	//! Closes the file at the server and removes it from 'files', from its destructor.
+	void Closed(File &file);
+
+	friend class File;
+
+	struct OpenFile {
+		std::weak_ptr<File> file;
+		//! The File, to compare with when it closes and 'file' has expired
+		const File *is;
+	};
 	std::mutex files_lock;
-	std::unordered_map<std::string, std::weak_ptr<File>> files;
+	//! Notified under 'files_lock' when a File has closed.
+	std::condition_variable closed;
+	std::unordered_map<std::string, OpenFile> files;
 };
 
 } // namespace xnvme_usfs

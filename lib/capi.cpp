@@ -217,8 +217,7 @@ int xnvme_usfs_mkdir(struct xnvme_usfs_session *s, const char *name) {
 int xnvme_usfs_rmdir(struct xnvme_usfs_session *s, const char *name) {
 	return Guard([&]() -> int {
 		Given(name, "xnvme_usfs_rmdir", "name");
-		s->session->client.Rmdir(name);
-		s->session->ForgetUnder(name);
+		s->session->Rmdir(name);
 		return 0;
 	});
 }
@@ -226,8 +225,7 @@ int xnvme_usfs_rmdir(struct xnvme_usfs_session *s, const char *name) {
 int xnvme_usfs_remove(struct xnvme_usfs_session *s, const char *name) {
 	return Guard([&]() -> int {
 		Given(name, "xnvme_usfs_remove", "name");
-		s->session->client.Remove(name);
-		s->session->Forget(name);
+		s->session->Remove(name);
 		return 0;
 	});
 }
@@ -236,8 +234,7 @@ int xnvme_usfs_rename(struct xnvme_usfs_session *s, const char *from, const char
 	return Guard([&]() -> int {
 		Given(from, "xnvme_usfs_rename", "from");
 		Given(to, "xnvme_usfs_rename", "to");
-		s->session->client.Rename(from, to);
-		s->session->Renamed(from, to);
+		s->session->Rename(from, to);
 		return 0;
 	});
 }

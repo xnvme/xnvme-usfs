@@ -155,8 +155,7 @@ struct Store {
 				next->Write(count, sizeof(count), 0);
 				next->Sync();
 			}
-			session->client.Rename(COUNT_NEW, COUNT);
-			session->Renamed(COUNT_NEW, COUNT);
+			session->Rename(COUNT_NEW, COUNT);
 			checkpointed = last;
 			pending.clear();
 		}
