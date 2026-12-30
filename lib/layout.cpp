@@ -324,6 +324,8 @@ public:
 	}
 	void Reap();
 	void Finish(int cls = FINISH_CLASS);
+	//! Reaps, and returns whether nothing the calling thread started is in flight. Fails as Finish does.
+	bool Finished();
 	void Read(void *buf, uint64_t nbytes, uint64_t offset);
 	void Write(const void *buf, uint64_t nbytes, uint64_t offset);
 	void Zero(uint64_t offset, uint64_t nbytes);
@@ -1252,13 +1254,24 @@ void Drive::Reap() {
 	}
 }
 
-void Drive::Finish(int cls) {
+bool Drive::Finished() {
 	auto &t = Queue();
-	Drain(t, cls);
+	if (ReapThread(t) < 0) {
+		Fail(EIO, "xnvme usfs: polling a queue on '%s' failed", path.c_str());
+	}
+	if (t.outstanding) {
+		return false;
+	}
 	if (t.failed) {
 		t.failed = false;
 		Fail(EIO, "xnvme usfs: a command on '%s' failed", path.c_str());
 	}
+	return true;
+}
+
+void Drive::Finish(int cls) {
+	PacedWait(
+	    cls, [](void *arg) { return static_cast<Drive *>(arg)->Finished(); }, this);
 }
 
 void Drive::Zero(uint64_t offset, uint64_t nbytes) {
@@ -1555,20 +1568,41 @@ void Member::Reap() {
 }
 
 void Member::Finish(int cls) {
-	// Finish waits for every drive before it rethrows a failure, since commands left in flight write to the caller's
-	// buffers
-	std::exception_ptr failed;
-	for (auto &d : drives) {
-		try {
-			d->Finish(cls);
-		} catch (...) {
-			if (!failed) {
-				failed = std::current_exception();
-			}
+	FinishAll({this}, cls);
+}
+
+void Member::FinishAll(const std::vector<Member *> &members, int cls) {
+	struct Waiting {
+		std::vector<Drive *> drives;
+		std::exception_ptr failed;
+	} waiting;
+	for (auto *m : members) {
+		for (auto &d : m->drives) {
+			waiting.drives.push_back(d.get());
 		}
 	}
-	if (failed) {
-		std::rethrow_exception(failed);
+	// A failure is rethrown only after every drive has finished, since commands left in flight write to the caller's
+	// buffers
+	PacedWait(
+	    cls,
+	    [](void *arg) {
+		    auto &w = *static_cast<Waiting *>(arg);
+		    auto finished = [&](Drive *d) {
+			    try {
+				    return d->Finished();
+			    } catch (...) {
+				    if (!w.failed) {
+					    w.failed = std::current_exception();
+				    }
+				    return true;
+			    }
+		    };
+		    w.drives.erase(std::remove_if(w.drives.begin(), w.drives.end(), finished), w.drives.end());
+		    return w.drives.empty();
+	    },
+	    &waiting);
+	if (waiting.failed) {
+		std::rethrow_exception(waiting.failed);
 	}
 }
 

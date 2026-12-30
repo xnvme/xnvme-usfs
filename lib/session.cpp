@@ -839,12 +839,12 @@ void Session::Rename(const std::string &from, const std::string &to) {
 }
 
 void Session::SyncMembers() {
+	std::vector<Member *> all;
 	for (auto &m : members) {
 		m->BeginFlush();
+		all.push_back(m.get());
 	}
-	for (auto &m : members) {
-		m->Finish();
-	}
+	Member::FinishAll(all);
 }
 
 } // namespace xnvme_usfs

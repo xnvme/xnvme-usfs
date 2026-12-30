@@ -167,6 +167,10 @@ public:
 	void Reap();
 	//! Waits for everything the calling thread started on this member, and fails if any of it failed.
 	void Finish(int cls = FINISH_CLASS);
+	//! As Finish, on every one of 'members', with one PacedWait. Commands started together on several drives complete at
+	//! about the same time, so a wait for each drive in turn would add near-zero waits to the estimates of PacedWait.
+	//! Waits for all members before it rethrows the first failure.
+	static void FinishAll(const std::vector<Member *> &members, int cls = FINISH_CLASS);
 
 	void Read(void *buf, uint64_t nbytes, uint64_t offset);
 	void Write(const void *buf, uint64_t nbytes, uint64_t offset);
