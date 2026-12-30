@@ -6,7 +6,8 @@
 # The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
 # as it was, the index, a lease that fails part of the way, a request over two members, a client whose server is killed, the trace of the C
 # interface's test, and the FUSE view, also after a server that was killed. Takes what with-xnvme-usfs.sh takes, with
-# exactly two members, and root for the view.
+# two or three members, and root for the view. With three, a request over three members and the C interface's test also run
+# on a pool of all of them, which must be of one size: the server gives each new extent to the member with the most free.
 #
 #   XNVME_USFS_HOMI_ID=1 XNVME_USFS_MEMBER="0000:01:00.0 0000:02:00.0" test/server.sh
 set -eu
@@ -29,16 +30,19 @@ if [ -z "${XNVME_USFS_MEMBER:-}" ] || { [ "$backend" = upcie ] && [ -z "${XNVME_
 	echo "$(basename "$0"): needs XNVME_USFS_MEMBER, and XNVME_USFS_HOMI_ID for controllers held by HOMI" >&2
 	exit 64
 fi
-access="--backend $backend"
-if [ -n "${XNVME_USFS_HOMI_ID:-}" ]; then
-	access="$access --homi-id $XNVME_USFS_HOMI_ID"
-fi
-for m in $XNVME_USFS_MEMBER; do access="$access --member $m"; done
+pool_of() {
+	access="--backend $backend"
+	if [ -n "${XNVME_USFS_HOMI_ID:-}" ]; then
+		access="$access --homi-id $XNVME_USFS_HOMI_ID"
+	fi
+	for m in "$@"; do access="$access --member $m"; done
+}
 set -- $XNVME_USFS_MEMBER
-if [ "$#" -ne 2 ]; then
-	echo "$(basename "$0"): needs two members in XNVME_USFS_MEMBER" >&2
+if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
+	echo "$(basename "$0"): needs two or three members in XNVME_USFS_MEMBER" >&2
 	exit 64
 fi
+pool_of "$1" "$2"
 export XNVME_USFS_SOCKET_DIR="$work"
 
 fail() {
@@ -102,7 +106,7 @@ stop
 # An extent holds far more commands than a queue, so that a request that finishes one member first is seen
 format 64M
 serve
-"$XNVME" test usfs-turns ci || fail "usfs-turns failed"
+"$XNVME" test usfs-turns ci 2 || fail "usfs-turns failed"
 stop
 
 format 1M
@@ -151,5 +155,17 @@ cmp "$work/new" "$view/new" || fail "the view of a killed server was not replace
 stop
 [ -e "$view/kept" ] || fail "the view stayed mounted, or the mount below it was unmounted"
 umount "$view"
+
+if [ "$#" -eq 3 ]; then
+	pool_of "$@"
+	format 64M
+	serve
+	"$XNVME" test usfs-turns ci 3 || fail "usfs-turns failed on three members"
+	stop
+	format 1M
+	serve
+	"$XNVME" test usfs-capi ci || fail "usfs-capi failed on three members"
+	stop
+fi
 
 echo "server.sh: ok"

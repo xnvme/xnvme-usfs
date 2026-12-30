@@ -4,8 +4,9 @@
 xnvme_usfs_guest_bind: give the pool's controllers to the kernel's nvme driver, or back to vfio-pci
 =================================================================================================
 
-With HOMI stopped, binds the members named by xnvme_usfs.guest.members to the driver given, so the suites after it
-reach them through the kernel's backends, a namespace's block or character device.
+With HOMI stopped, binds the members named by xnvme_usfs.guest.members, and the controllers
+xnvme_usfs.guest.few_queues and third_member where the config names them, to the driver given, so the
+suites after it reach them through the kernel's backends, a namespace's block or character device.
 
 Retargetable: False
 -------------------
@@ -15,7 +16,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from xnvme_usfs_guest_prepare import bind  # noqa: E402
+from xnvme_usfs_guest_prepare import bind, controllers  # noqa: E402
 
 
 def add_args(parser: ArgumentParser):
@@ -23,7 +24,7 @@ def add_args(parser: ArgumentParser):
 
 
 def main(args, cijoe):
-    for bdf in cijoe.getconf("xnvme_usfs.guest.members", []):
+    for bdf in controllers(cijoe):
         err = bind(cijoe, bdf, args.driver)
         if err:
             return err
