@@ -22,7 +22,8 @@ pools of one member each:
                 queues: xnvme-test-usfs-member, the error of a process that finds every queue taken, and
                 xnvme-usfs-bench
   server        what starts, stops or kills the server: failed requests, the index, leases, a request over two members, a
-                client whose server is killed, and the FUSE view
+                client whose server is killed, and the FUSE view; the controller xnvme_usfs.guest.third_member, where there is
+                one, makes a pool of three with the members
   trace         what each engine asks of the library, by operation and size, from XNVME_USFS_TRACE
 
 With --backend io_uring, io_uring_direct or io_uring_cmd, the members are reached through the kernel's nvme driver
@@ -78,6 +79,8 @@ def main(args, cijoe):
         if not bdfs[0]:
             log.error("the suite few-queues needs the controller xnvme_usfs.guest.few_queues")
             return errno.EINVAL
+    if args.suite == "server":
+        bdfs = bdfs + [bdf for bdf in [cijoe.getconf("xnvme_usfs.guest.third_member", "")] if bdf]
     homi_id = int(cijoe.getconf("xnvme_usfs.guest.homi_id", 1))
     if args.backend == "upcie":
         env = f"TMPDIR=/var/tmp XNVME_USFS_HOMI_ID={homi_id} XNVME_USFS_MEMBER='{' '.join(bdfs)}'"

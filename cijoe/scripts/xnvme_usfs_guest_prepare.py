@@ -5,7 +5,7 @@ xnvme_usfs_guest_prepare: make the guest ready for HOMI and copy the build in
 ===========================================================================
 
 Waits for ssh, installs the libraries the binaries link, reserves hugepages for HOMI's DMA heap, checks that the
-guest has an IOMMU, binds the pool's members and xnvme_usfs.guest.few_queues to vfio-pci, and copies into the guest, at the paths they have on this
+guest has an IOMMU, binds the pool's members, xnvme_usfs.guest.few_queues and xnvme_usfs.guest.third_member to vfio-pci, and copies into the guest, at the paths they have on this
 host, what the suites need of the tree xnvme_usfs_build built at xnvme_usfs.tree: the install prefix of xNVMe and
 xnvme usfs, and the adapters' binaries and test data, since DuckDB's test runner changes into the directory it was compiled in.
 
@@ -79,10 +79,15 @@ def wait_for_ssh(cijoe, timeout=300):
     return False
 
 
+def controllers(cijoe):
+    """The pool's members and the controllers that single suites use, where the config names them"""
+    others = [cijoe.getconf(f"xnvme_usfs.guest.{key}", "") for key in ("few_queues", "third_member")]
+    return cijoe.getconf("xnvme_usfs.guest.members", []) + [bdf for bdf in others if bdf]
+
+
 def main(args, cijoe):
     p = paths(cijoe)
     adapters = Path(p["adapters"])
-    members = cijoe.getconf("xnvme_usfs.guest.members", [])
     hugepages = int(cijoe.getconf("xnvme_usfs.guest.hugepages", 256))
     if not (adapters / "build/release/duckdb").exists() or not (Path(p["prefix"]) / "bin/xnvme").exists():
         log.error(f"xnvme_usfs.tree({p['tree']}) holds no build; run workflows/xnvme-usfs-build.yaml with XNVME_USFS_TREE")
@@ -108,8 +113,7 @@ def main(args, cijoe):
             log.error(f"failed: {cmd}")
             return err
 
-    few = cijoe.getconf("xnvme_usfs.guest.few_queues", "")
-    for bdf in members + ([few] if few else []):
+    for bdf in controllers(cijoe):
         err = bind(cijoe, bdf, "vfio-pci")
         if err:
             return err
