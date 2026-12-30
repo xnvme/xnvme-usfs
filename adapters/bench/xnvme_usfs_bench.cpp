@@ -175,6 +175,8 @@ struct ThreadResult {
 	uint64_t bytes = 0;
 	uint64_t errors = 0;
 	uint64_t bad_sector = UINT64_MAX;
+	//! With --verify, which blocks of the thread's share a write that succeeded covered
+	std::vector<bool> wrote;
 	std::vector<double> latency_us;
 };
 
@@ -186,6 +188,7 @@ static void Run(const Args &a, File &file, unsigned t, ThreadResult &res, Clock:
 	uint64_t share = blocks / a.threads;
 	uint64_t first = t * share;
 	uint64_t next = 0;
+	res.wrote.resize(a.verify && write ? share : 0);
 	uint64_t rng = 0x2545F4914F6CDD1DULL ^ (uint64_t(t) + 1) * 0x9E3779B97F4A7C15ULL;
 	auto pick = [&]() -> uint64_t {
 		if (random) {
@@ -204,6 +207,8 @@ static void Run(const Args &a, File &file, unsigned t, ThreadResult &res, Clock:
 		res.bytes += moved;
 		if (!ok) {
 			res.errors++;
+		} else if (a.verify && write) {
+			res.wrote[offset / a.bs - first] = true;
 		} else if (a.verify && !write && res.bad_sector == UINT64_MAX) {
 			res.bad_sector = Check(buf, a.bs, offset);
 		}
@@ -243,9 +248,29 @@ static void Run(const Args &a, File &file, unsigned t, ThreadResult &res, Clock:
 	std::vector<uint64_t> offsets(a.qd);
 	std::vector<Clock::time_point> began(a.qd);
 	std::vector<bool> busy(a.qd, false);
+	std::vector<uint64_t> moved(a.qd);
+	std::vector<unsigned> landed;
 	unsigned inflight = 0;
 	bool stop = false;
+	auto refill = [&](unsigned i) {
+		if (!stop && (!ops_left || Clock::now() >= deadline)) {
+			stop = true;
+		}
+		if (stop) {
+			return;
+		}
+		ops_left--;
+		offsets[i] = pick();
+		if (write && a.verify) {
+			Stamp(bufs[i].data(), a.bs, offsets[i]);
+		}
+		began[i] = Clock::now();
+		file.Handle().submit(reqs[i], write, bufs[i].data(), a.bs, offsets[i]);
+		busy[i] = true;
+		inflight++;
+	};
 	while (!stop || inflight) {
+		landed.clear();
 		for (unsigned i = 0; i < a.qd; i++) {
 			if (busy[i]) {
 				if (!reqs[i].poll()) {
@@ -253,35 +278,32 @@ static void Run(const Args &a, File &file, unsigned t, ThreadResult &res, Clock:
 				}
 				busy[i] = false;
 				inflight--;
-				uint64_t moved = 0;
+				moved[i] = 0;
 				try {
-					moved = reqs[i].wait();
+					moved[i] = reqs[i].wait();
 				} catch (std::system_error &) { // NOLINT: counted as an error by record
 				}
-				record(began[i], offsets[i], bufs[i].data(), moved == a.bs, moved);
 				if (a.workload == "walsync") {
-					try {
-						file.Sync();
-					} catch (std::system_error &) {
-						res.errors++;
-					}
+					landed.push_back(i);
+					continue;
 				}
+				record(began[i], offsets[i], bufs[i].data(), moved[i] == a.bs, moved[i]);
 			}
-			if (!stop && (!ops_left || Clock::now() >= deadline)) {
-				stop = true;
-			}
-			if (stop) {
-				continue;
-			}
-			ops_left--;
-			offsets[i] = pick();
-			if (write && a.verify) {
-				Stamp(bufs[i].data(), a.bs, offsets[i]);
-			}
-			began[i] = Clock::now();
-			file.Handle().submit(reqs[i], write, bufs[i].data(), a.bs, offsets[i]);
-			busy[i] = true;
-			inflight++;
+			refill(i);
+		}
+		if (landed.empty()) {
+			continue;
+		}
+		// One sync for the writes that landed in this pass, so that none waits for the syncs of the others
+		bool synced = true;
+		try {
+			file.Sync();
+		} catch (std::system_error &) {
+			synced = false;
+		}
+		for (auto i : landed) {
+			record(began[i], offsets[i], bufs[i].data(), synced && moved[i] == a.bs, moved[i]);
+			refill(i);
 		}
 	}
 }
@@ -347,15 +369,13 @@ int main(int argc, char **argv) {
 		// After writing, every block any thread wrote is read back and checked
 		if (a.verify && write) {
 			std::vector<uint8_t> buf(a.bs);
-			uint64_t written = std::min(a.size, file->Size());
-			for (uint64_t off = 0; off < written && all.bad_sector == UINT64_MAX; off += a.bs) {
-				if (file->Read(buf.data(), a.bs, off) == a.bs) {
-					std::vector<uint8_t> zero(a.bs, 0);
-					// Blocks no thread reached are holes and read as zeros; anything else must be stamped
-					if (memcmp(buf.data(), zero.data(), a.bs) != 0) {
-						all.bad_sector = Check(buf.data(), a.bs, off);
-					}
+			uint64_t share = a.size / a.bs / a.threads;
+			for (uint64_t block = 0; block < share * a.threads && all.bad_sector == UINT64_MAX; block++) {
+				if (!results[block / share].wrote[block % share]) {
+					continue;
 				}
+				uint64_t off = block * a.bs;
+				all.bad_sector = file->Read(buf.data(), a.bs, off) == a.bs ? Check(buf.data(), a.bs, off) : off;
 			}
 		}
 
