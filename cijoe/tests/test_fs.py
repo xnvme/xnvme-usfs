@@ -782,10 +782,37 @@ def test_view(cijoe, device, be_opts, cli_args):
         check(
             f"! findmnt {VIEW}", "the view stayed mounted after xnvme usfs serve stopped"
         )
+
+        # A view mounted over another mount leaves that one when it goes
+        check(
+            f"mount -t tmpfs none {VIEW} && touch {VIEW}/kept", "could not mount a tmpfs"
+        )
+        _start(
+            cijoe, POOL, _access([device["uri"]], homi_id), f"--view {VIEW}"
+        )
+        stopped = False
+        check(f"[ ! -e {VIEW}/kept ] && [ -e {VIEW}/v.db ]", "the view is not on top")
+        _stop(cijoe)
+        stopped = True
+        check(f"[ -e {VIEW}/kept ]", "the mount below the view was unmounted")
+
+        # The kernel lists the space in the path escaped. A killed server leaves its view, which the next one replaces
+        access = _access([device["uri"]], homi_id)
+        check(f"mkdir '{WORK}/a view'", "could not make a directory")
+        _start(cijoe, POOL, access, f"--view '{WORK}/a view'")
+        stopped = False
+        _kill(cijoe, f"{WORK}/serve.pid")
+        stopped = True
+        _start(cijoe, POOL, access, f"--view '{WORK}/a view'")
+        stopped = False
+        check(f"[ -e '{WORK}/a view/v.db' ]", "the view of a killed server stayed")
+        _stop(cijoe)
+        stopped = True
+        check(f"! findmnt '{WORK}/a view'", "the view with a space stayed mounted")
     finally:
         if not stopped:
             _stop(cijoe)
-        cijoe.run(f"umount -l {VIEW} 2>/dev/null; true")
+        cijoe.run(f"umount -l {VIEW} '{WORK}/a view' 2>/dev/null; true")
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
@@ -995,6 +1022,15 @@ def test_partition(cijoe, device, be_opts, cli_args):
         _fails(cijoe, f"{mkfs} {bdf}/p1000", "entries")
 
         _mounted_pool_keeps_a_file(cijoe, env, f"{bdf}/p2", "parts")
+
+        # A pool served from a partition keeps the whole drive from being formatted, and the partition itself
+        _start(cijoe, "parts", _access([f"{bdf}/p2"], homi_id))
+        try:
+            _fails(cijoe, f"{mkfs} -f {bdf}", "is in use")
+            _fails(cijoe, f"{mkfs} -f {bdf}/p2", "is in use")
+            _fails(cijoe, f"{mkfs} -f {bdf}/p02", "is in use")
+        finally:
+            _stop(cijoe)
 
         got = _word(
             cijoe,
