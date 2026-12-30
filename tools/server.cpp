@@ -29,6 +29,7 @@ Server::Server(std::unique_ptr<Pool> pool_p)
 	for (size_t m = 0; m < pool->MemberCount(); m++) {
 		used.emplace_back(pool->ExtentsOn(m), false);
 		free_count.push_back(pool->ExtentsOn(m));
+		first_free.push_back(0);
 	}
 	auto table = pool->ReadTable();
 	generation = table.generation;
@@ -144,9 +145,10 @@ std::vector<ExtentAddr> Server::Allocate(uint64_t count) {
 			}
 		}
 		auto &bits = used[m];
-		for (uint64_t i = 0; i < bits.size(); i++) {
+		for (uint64_t i = first_free[m]; i < bits.size(); i++) {
 			if (!bits[i]) {
 				bits[i] = true;
+				first_free[m] = i + 1;
 				free_count[m]--;
 				out.push_back(MakeExtent(uint32_t(m), i));
 				break;
@@ -167,6 +169,8 @@ void Server::Release(ExtentAddr e) {
 void Server::Free(ExtentAddr e) {
 	used[ExtentMember(e)][ExtentIndex(e)] = false;
 	free_count[ExtentMember(e)]++;
+	auto &first = first_free[ExtentMember(e)];
+	first = std::min(first, ExtentIndex(e));
 }
 
 void Server::FreeHeld() {

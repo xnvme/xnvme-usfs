@@ -136,6 +136,8 @@ private:
 	std::set<std::string> dirs;
 	std::vector<std::vector<bool>> used;
 	std::vector<uint64_t> free_count;
+	//! By member, an index below which every extent is used.
+	std::vector<uint64_t> first_free;
 	std::vector<ExtentAddr> pending_free;
 	std::map<int, Conn> conns;
 	uint64_t next_handle = 1;
