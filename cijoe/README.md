@@ -107,8 +107,8 @@ second run. The second run's `perf.md` then gives each figure relative to
 the first run's. With `XNVME_USFS_PERF_PROFILE=1`, `perf record` samples the
 host's CPUs during each workload, and `artifacts/perf-<rung>.txt` lists the
 functions with the most samples. `XNVME_USFS_PERF_EXTENT_SIZE` sets the
-extent size of the pool on the xnvme usfs rungs, by default `64M`, the default
-of mkfs. Runs made before the setting existed used `1M`.
+block size of the pool on the xnvme usfs rungs, by default `256K`, the default
+of mkfs.
 
 ## tests/test_fs.py
 

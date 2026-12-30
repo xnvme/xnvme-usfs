@@ -43,7 +43,7 @@ struct Args {
 	std::vector<std::string> members;
 	Access access;
 	std::string socket;
-	uint64_t extent_size = DEFAULT_EXTENT_SIZE;
+	uint64_t block_size = DEFAULT_BLOCK_SIZE;
 	bool overwrite = false;
 	bool trace = false;
 	std::string view;
@@ -134,7 +134,7 @@ static Args ParseMkfs(int argc, char **argv) {
 			if (opt == "-L") {
 				a.pool = val;
 			} else if (opt == "-E") {
-				a.extent_size = ParseSize(val);
+				a.block_size = ParseSize(val);
 			} else {
 				a.access.homi_id = uint32_t(ParseSize(val));
 			}
@@ -241,7 +241,7 @@ static Args Parse(int argc, char **argv) {
 		} else if (opt == "--view") {
 			a.view = val;
 		} else if (opt == "--extent-size") {
-			a.extent_size = ParseSize(val);
+			a.block_size = ParseSize(val);
 		} else if (opt == "--cache-size") {
 			a.cache_size = ParseSize(val);
 		} else if (opt == "--cache-fill-max") {
@@ -413,7 +413,7 @@ static int Serve(const Args &a) {
 			}
 			int c = fds[i].fd;
 			try {
-				if (!RecvFrame(c, request)) {
+				if (!RecvFrame(c, request, MAX_REQUEST)) {
 					gone.push_back(c);
 					continue;
 				}
@@ -473,9 +473,9 @@ static int Serve(const Args &a) {
 
 static int Mkfs(const Args &a) {
 	auto locks = LockMembers(a.members);
-	auto pool = Pool::Format(a.pool, a.members, a.access, a.extent_size, a.overwrite);
+	auto pool = Pool::Format(a.pool, a.members, a.access, a.block_size, a.overwrite);
 	for (auto &m : pool->Members()) {
-		printf("%s\t%llu\t%llu\n", m.path.c_str(), (unsigned long long)m.size, (unsigned long long)m.extents);
+		printf("%s\t%llu\t%llu\n", m.path.c_str(), (unsigned long long)m.size, (unsigned long long)m.blocks);
 	}
 	for (int fd : locks) {
 		close(fd);
@@ -488,11 +488,11 @@ static int Info(const Args &a) {
 	auto table = pool->ReadTable();
 	auto &sb = pool->Super();
 	printf("pool\t%s\nlayout_version\t%u\nextent_size\t%llu\nslot_size\t%llu\ngeneration\t%llu\n", sb.pool_name.c_str(),
-	       sb.layout_version, (unsigned long long)sb.extent_size, (unsigned long long)sb.slot_size,
+	       sb.layout_version, (unsigned long long)sb.block_size, (unsigned long long)sb.slot_size,
 	       (unsigned long long)table.generation);
 	for (auto &e : table.entries) {
-		printf("%s\t%s\t%llu\t%zu\n", e.kind == EntryKind::DIRECTORY ? "dir" : "file", e.name.c_str(),
-		       (unsigned long long)e.size, e.extents.size());
+		printf("%s\t%s\t%llu\t%zu\t%llu\n", e.kind == EntryKind::DIRECTORY ? "dir" : "file", e.name.c_str(),
+		       (unsigned long long)e.size, e.extents.size(), (unsigned long long)Blocks(e.extents));
 	}
 	return 0;
 }

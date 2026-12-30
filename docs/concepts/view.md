@@ -49,15 +49,15 @@ cached attributes after every commit, truncate or close of the file. The
 kernel may cache a directory's attributes, and the lookup of any name, for 1
 second, so the view shows the addition or removal of a name within 1 second.
 
-A read in the view reads the file's extents from the members, up to the size
+A read in the view reads the file's blocks from the members, up to the size
 that the server last received, and returns zeros for a hole. The server opens
 the files of the view for direct I/O, so the kernel caches none of their pages
 and every read results in commands to the drives. Appends that a client
 buffers in memory are not on the drives, and a read in the view does not
 return them.
 
-`statfs()` on the view reports blocks of 4 KiB: the pool's extents as the
-total, its free extents as free and available, the number of files the server
+`statfs()` on the view reports blocks of 4 KiB: the pool's space as the
+total, its free space as free and available, the number of files the server
 has, and 255 as the longest name.
 
 ## Requests that change the pool

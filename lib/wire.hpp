@@ -37,12 +37,6 @@ public:
 		U32(uint32_t(s.size()));
 		buf.insert(buf.end(), s.begin(), s.end());
 	}
-	void U64s(const std::vector<uint64_t> &v) {
-		U32(uint32_t(v.size()));
-		for (auto x : v) {
-			U64(x);
-		}
-	}
 
 	std::vector<uint8_t> buf;
 
@@ -81,15 +75,6 @@ public:
 		std::string s(reinterpret_cast<const char *>(p), n);
 		p += n;
 		return s;
-	}
-	std::vector<uint64_t> U64s() {
-		auto n = U32();
-		Need(uint64_t(n) * 8);
-		std::vector<uint64_t> v(n);
-		for (auto &x : v) {
-			x = U64();
-		}
-		return v;
 	}
 	size_t Remaining() const {
 		return size_t(end - p);

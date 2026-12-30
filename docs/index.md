@@ -38,7 +38,7 @@ Three kinds of process take part when a pool is used through uPCIe:
 | Process | Role |
 |--|--|
 | `xnvme homi serve`, of xNVMe | Opens the controllers, which are bound to vfio-pci. It creates I/O queues for each of its clients and allocates DMA memory to them from one heap. |
-| `xnvme usfs serve` | A client of HOMI. It reads the superblocks and the table of the pool, allocates extents to files, writes the table, and answers the requests of the clients on the socket of the pool. Optionally it serves a read-only FUSE view of the pool. |
+| `xnvme usfs serve` | A client of HOMI. It reads the superblocks and the table of the pool, allocates blocks to files, writes the table, and answers the requests of the clients on the socket of the pool. Optionally it serves a read-only FUSE view of the pool. |
 | A client: an engine with its adapter, `xnvme usfs cp`, or any program that uses `libxnvme_usfs.h` | A client of HOMI for file data, with one I/O queue per controller for each of its threads, and a client of `xnvme usfs serve` for metadata. |
 
 With the kernel's NVMe driver there is no HOMI server. `xnvme usfs serve` and
@@ -51,13 +51,13 @@ directly.
 it and syncs it:
 
 1. `xnvme_usfs_connect()` connects to the socket of the pool and sends a hello
-   message. The server answers with the extent size, the offset of the data
-   area and the names of the members. The library then opens every member.
+   message. The server answers with the block size, the offset of the data
+   area, and the name and the number of blocks of each member. The library then opens every member.
 2. `xnvme_usfs_open()` asks the server to open the file. The server answers
    with a handle, the size of the file and the extents of the file.
 3. For a write beyond the extents of the file, the library asks the server
-   for a lease of more extents. The server allocates free extents and
-   appends them to the extent list of the file, which the server holds in
+   for a lease of more blocks. The server allocates free blocks and
+   adds them to the extent list of the file, which the server holds in
    memory.
 4. The library writes the bytes to the extents on the queues of the calling
    thread.

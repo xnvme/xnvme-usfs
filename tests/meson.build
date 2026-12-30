@@ -47,6 +47,17 @@ test(
 )
 
 test(
+  'usfs, space',
+  executable(
+    'xnvme-test-usfs-space',
+    'space.cpp',
+    include_directories: [fs_inc, fs_core_inc],
+    link_with: fs_core,
+    dependencies: [xnvme_dep, thread_dep],
+  ),
+)
+
+test(
   'usfs, open',
   executable(
     'xnvme-test-usfs-open',

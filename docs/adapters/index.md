@@ -21,7 +21,7 @@ program uses xnvme usfs:
   submits asynchronous requests.
 
 Both adapters use a pool in the same way. Requests on metadata, which open
-and create files, lease extents and commit files, go over the socket of
+and create files, lease blocks and commit files, go over the socket of
 `xnvme usfs serve`. Reads and writes of data go from the engine's own threads
 to the members, and each thread submits them on queues of its own.
 

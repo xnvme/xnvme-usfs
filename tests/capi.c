@@ -323,11 +323,11 @@ main(int argc, char **argv)
 	}
 	CHECK(s != NULL);
 
-	// A removed file's extents still hold its bytes, and the server leases them as they are. The
-	// allocator leases the lowest free extents, so on this pool "capi/new" gets the extents of
-	// "capi/old", and reads zeros wherever it did not write: a gap that a write past its end
-	// skipped, a size a truncate grew it to, a range a truncate cut and grew again, and extents
-	// leased for a write below a size a truncate set past its extents
+	// A removed file's blocks still hold its bytes, and the server leases them as they are. The
+	// server leases the start of the smallest free area that fits, so on this pool "capi/new" gets
+	// blocks of "capi/old", and reads zeros wherever it did not write: a gap that a write past its end
+	// skipped, a size a truncate grew it to, a range a truncate cut and grew again, and blocks
+	// leased for a write below a size a truncate set past its blocks
 	{
 		size_t span = 8 * MIB;
 		unsigned char *old = malloc(span);
@@ -384,7 +384,7 @@ main(int argc, char **argv)
 	}
 	CHECK(xnvme_usfs_size(f) == 0);
 
-	// Three MiB, so a request spans extents and, on a pool of several members, members
+	// Three MiB, so a request spans blocks and, on a pool of several members, members
 	size_t n = 3 * MIB;
 	unsigned char *out = malloc(n);
 	unsigned char *in = malloc(n);
@@ -459,7 +459,7 @@ main(int argc, char **argv)
 	if (f) {
 		CHECK(xnvme_usfs_pread(f, in, MIB, 0) == MIB && memcmp(in, out, MIB) == 0);
 
-		// Cut within an extent and written past again: what lay beyond the cut reads as
+		// Cut within a block and written past again: what lay beyond the cut reads as
 		// zeros, not as before
 		CHECK(xnvme_usfs_ftruncate(f, 1000) == 0);
 		CHECK(xnvme_usfs_pwrite(f, "x", 1, 8000) == 1);
@@ -471,7 +471,7 @@ main(int argc, char **argv)
 		}
 		CHECK(zeros);
 
-		// Grown by a truncate, then written within the growth past the extents it holds
+		// Grown by a truncate, then written within the growth past the blocks it holds
 		CHECK(xnvme_usfs_ftruncate(f, 4 * MIB) == 0);
 		memcpy(ina, out, MIB);
 		CHECK(xnvme_usfs_pwrite(f, out, MIB, 2 * MIB) == MIB);
@@ -479,7 +479,7 @@ main(int argc, char **argv)
 		memset(in, 0, MIB);
 		CHECK(xnvme_usfs_pread(f, in, MIB, 2 * MIB) == MIB && memcmp(in, ina, MIB) == 0);
 
-		// Grown to within a block past the extents, then appended to
+		// Grown to within a block past the file's last, then appended to
 		CHECK(xnvme_usfs_ftruncate(f, 6 * MIB + 100) == 0);
 		CHECK(xnvme_usfs_pwrite(f, "abc", 3, 6 * MIB + 100) == 3);
 		memset(in, 0xff, 103);
@@ -592,7 +592,7 @@ main(int argc, char **argv)
 	}
 
 	{
-		// Direct reads into DMA memory: whole blocks across extents, the end's block, and
+		// Direct reads into DMA memory: whole logical blocks across the pool's, the end's block, and
 		// what is refused
 		uint32_t bs = xnvme_usfs_block_size(s);
 		size_t len = 3 * MIB + 3 * bs + 100;
@@ -645,7 +645,7 @@ main(int argc, char **argv)
 				CHECK(xnvme_usfs_submit_direct(d, a, dma, 3 * bs, 3 * MIB) == 0 &&
 				      xnvme_usfs_wait(a) == 3 * bs);
 			}
-			// Grown by a truncate past its extents: a hole
+			// Grown by a truncate past its blocks: a hole
 			struct xnvme_usfs_info info = {0};
 			CHECK(xnvme_usfs_info(s, &info) == 0 && info.extent_size > 0);
 			uint64_t hole = (len + info.extent_size - 1) / info.extent_size * info.extent_size;
@@ -966,7 +966,7 @@ main(int argc, char **argv)
 		CHECK(version_of(t, name) == seen);
 
 		// Overwritten in place by another client, which closes without a sync: the server receives
-		// no size and no extents that differ
+		// no size and no blocks that differ
 		CHECK(w && xnvme_usfs_pwrite(w, "x", 1, 5) == 1);
 		now = version_of(s, name);
 		CHECK(now != seen);

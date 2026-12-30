@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// A client whose server is gone: it leases extents, prints "ready", and waits for a line on stdin, before which the
-// server is killed and another is started. The new server may have leased the extents to another client, so every read,
+// A client whose server is gone: it leases blocks, prints "ready", and waits for a line on stdin, before which the
+// server is killed and another is started. The new server may have leased the blocks to another client, so every read,
 // write, sync and truncate must then fail with ENOTCONN. Before that, a large write whose connection closes while it is
 // submitted must fail as well. Run beside the server, with XNVME_USFS_SOCKET_DIR and
 // XNVME_USFS_HOMI_ID set.
@@ -54,10 +54,10 @@ static void Disconnect(const std::string &path) {
 	}
 }
 
-//! Whether a write of extents the client holds fails when its connection closes while it is submitted.
+//! Whether a write of blocks the client holds fails when its connection closes while it is submitted.
 static bool StopsInTheMiddle(const char *pool, const std::string &path, const Access &access) {
 	auto session = std::make_shared<Session>(pool, path, access);
-	std::vector<uint8_t> bytes(64 * session->extent_size, 0xa5);
+	std::vector<uint8_t> bytes(64 * session->block_size, 0xa5);
 	auto large = session->Open("orphan/large", OpenOptions {true, true, false});
 	large->Write(bytes.data(), bytes.size(), 0);
 	std::atomic<bool> started {false};
@@ -99,9 +99,9 @@ int main(int argc, char **argv) {
 			failures++;
 		}
 		auto session = std::make_shared<Session>(argv[1], path, access);
-		std::vector<uint8_t> bytes(session->extent_size, 0xa5);
+		std::vector<uint8_t> bytes(session->block_size, 0xa5);
 		OpenOptions create {true, true, false};
-		// Never committed, so the table does not name their extents
+		// Never committed, so the table does not name their blocks
 		auto whole = session->Open("orphan/whole", create);
 		whole->Write(bytes.data(), bytes.size(), 0);
 		auto part = session->Open("orphan/part", create);
@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
 		printf("ready\n");
 		fflush(stdout);
 		getchar();
-		// The append in memory goes to an extent the client holds, so writing it asks nothing of the server
+		// The append in memory goes to a block the client holds, so writing it asks nothing of the server
 		MustFail("a sync of an append", [&] { part->Sync(); });
 		MustFail("a write", [&] { whole->Write(bytes.data(), bytes.size(), 0); });
 		MustFail("a read", [&] { whole->Read(bytes.data(), bytes.size(), 0); });

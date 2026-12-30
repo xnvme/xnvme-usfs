@@ -42,11 +42,11 @@ summarise() {
 	awk -v engine="$1" '
 	{ op = $4; count[op]++
 	  if (op ~ /read|write/) bytes[op] += $7
-	  if (op == "lease") extents += $7
+	  if (op == "lease") blocks += $7
 	  if (op ~ /read|write/ && $7 > 0) { b = 1; while (b < $7) b *= 2; size[op " " b]++ } }
 	END {
 		n = 0; for (op in count) n++
-		printf "%s: %d operations used, %d extents leased\n", engine, n, extents
+		printf "%s: %d operations used, %d blocks asked for\n", engine, n, blocks
 		printf "  %-14s %12s %16s\n", "operation", "count", "bytes"
 		for (op in count) printf "  %-14s %12d %16d\n", op, count[op], bytes[op] | "sort"
 		close("sort")

@@ -245,12 +245,13 @@ struct Server::ViewOps {
 		try {
 			for (uint64_t done = 0; done < want;) {
 				uint64_t off = in->offset + done;
-				uint64_t index = off / sb.extent_size;
-				uint64_t within = off % sb.extent_size;
-				uint64_t piece = std::min(want - done, sb.extent_size - within);
-				if (index < std::min<uint64_t>(file.unsettled, file.extents.size())) {
-					auto e = file.extents[index];
-					srv.pool->GetMember(ExtentMember(e)).Read(data.data() + done, piece, ExtentOffset(sb, e) + within);
+				uint64_t block = off / sb.block_size;
+				uint64_t within = off % sb.block_size;
+				uint64_t piece = std::min(want - done, sb.block_size - within);
+				auto e = block < file.unsettled ? Find(file.extents, block) : nullptr;
+				if (e) {
+					auto at = srv.geometry.Locate(e->physical + (block - e->logical));
+					srv.pool->GetMember(at.member).Read(data.data() + done, piece, OffsetOn(sb, at) + within);
 				}
 				done += piece;
 			}
@@ -293,15 +294,9 @@ struct Server::ViewOps {
 		auto &srv = Of(req);
 		struct fuse_statfs_out out;
 		memset(&out, 0, sizeof(out));
-		uint64_t total = 0;
-		uint64_t avail = 0;
-		for (size_t m = 0; m < srv.used.size(); m++) {
-			total += srv.used[m].size();
-			avail += srv.free_count[m];
-		}
 		out.st.bsize = out.st.frsize = 4096;
-		out.st.blocks = total * (srv.sb.extent_size / 4096);
-		out.st.bfree = out.st.bavail = avail * (srv.sb.extent_size / 4096);
+		out.st.blocks = srv.geometry.Blocks() * (srv.sb.block_size / 4096);
+		out.st.bfree = out.st.bavail = srv.space.Total() * (srv.sb.block_size / 4096);
 		out.st.files = srv.files.size();
 		out.st.namelen = MAX_FILE_NAME;
 		ufuse_req_reply(req, &out, sizeof(out));

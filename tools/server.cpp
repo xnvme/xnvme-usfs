@@ -25,12 +25,8 @@ static uint64_t RandomU64() {
 }
 
 Server::Server(std::unique_ptr<Pool> pool_p)
-    : pool(std::move(pool_p)), sb(pool->Super()), last_version(RandomU64()) {
-	for (size_t m = 0; m < pool->MemberCount(); m++) {
-		used.emplace_back(pool->ExtentsOn(m), false);
-		free_count.push_back(pool->ExtentsOn(m));
-		first_free.push_back(0);
-	}
+    : pool(std::move(pool_p)), sb(pool->Super()), last_version(RandomU64()), geometry(pool->Shape()) {
+	space.Add({0, geometry.Blocks()});
 	auto table = pool->ReadTable();
 	generation = table.generation;
 	for (auto &e : table.entries) {
@@ -38,47 +34,25 @@ Server::Server(std::unique_ptr<Pool> pool_p)
 			dirs.insert(e.name);
 			continue;
 		}
-		for (auto x : e.extents) {
-			auto m = ExtentMember(x);
-			auto i = ExtentIndex(x);
-			if (m >= used.size() || i >= used[m].size() || used[m][i]) {
-				Fail(EINVAL, "xnvme usfs: the extent map of '%s' names extent %u:%llu, which is out of range or taken",
-				     e.name.c_str(), m, (unsigned long long)i);
+		for (auto &x : e.extents) {
+			if (!space.TakeAll({x.physical, x.count})) {
+				Fail(EINVAL, "xnvme usfs: '%s' has %llu blocks from %llu, which are out of range or taken", e.name.c_str(),
+				     (unsigned long long)x.count, (unsigned long long)x.physical);
 			}
-			used[m][i] = true;
-			free_count[m]--;
 		}
 		auto f = std::make_shared<ServedFile>();
 		f->name = e.name;
 		f->size = f->durable = e.size;
 		f->extents = e.extents;
+		f->stored = Blocks(e.extents);
 		f->persistent = true;
 		f->version = NextVersion();
 		files[e.name] = f;
 	}
-	Withhold();
 }
 
-void Server::Withhold() {
-	uint64_t total = 0;
-	for (auto &bits : used) {
-		total += bits.size();
-	}
-	uint64_t room = pool->AddressesRoom();
-	uint64_t excess = total > room ? total - room : 0;
-	for (size_t m = 0; m < used.size(); m++) {
-		for (auto i = used[m].size(); i-- > 0 && excess;) {
-			if (!used[m][i]) {
-				used[m][i] = true;
-				free_count[m]--;
-				excess--;
-			}
-		}
-	}
-}
-
-uint64_t Server::ExtentsFor(uint64_t size) const {
-	return (size + sb.extent_size - 1) / sb.extent_size;
+uint64_t Server::BlocksFor(uint64_t size) const {
+	return (size + sb.block_size - 1) / sb.block_size;
 }
 
 std::map<std::string, EntryKind> Server::Children(const std::string &dir) const {
@@ -119,59 +93,37 @@ bool Server::IsDirectory(const std::string &name) const {
 	return d != dirs.end() && d->compare(0, prefix.size(), prefix) == 0;
 }
 
-std::vector<ExtentAddr> Server::Allocate(uint64_t count) {
-	uint64_t total = 0;
-	for (auto n : free_count) {
-		total += n;
-	}
-	if (count > total && !pending_free.empty()) {
-		// The table on the drive still names these extents, of files truncated since
+std::vector<Range> Server::Allocate(const ServedFile &file, uint64_t count) {
+	if (count > space.Total() && !pending_free.empty()) {
+		// The table on the drive still names these blocks, of files truncated since
 		WriteTable();
-		total = 0;
-		for (auto n : free_count) {
-			total += n;
+	}
+	if (count > space.Total()) {
+		Fail(ENOSPC, "xnvme usfs: pool '%s' has %llu free blocks, %llu asked for", sb.pool_name.c_str(),
+		     (unsigned long long)space.Total(), (unsigned long long)count);
+	}
+	std::vector<Range> got;
+	if (!file.extents.empty()) {
+		uint64_t after = file.extents.back().physical + file.extents.back().count;
+		uint64_t n = space.TakeAt(after, count);
+		if (n) {
+			got.push_back({after, n});
+			count -= n;
 		}
 	}
-	if (count > total) {
-		Fail(ENOSPC, "xnvme usfs: pool '%s' has %llu free extents, %llu asked for", sb.pool_name.c_str(),
-		     (unsigned long long)total, (unsigned long long)count);
+	while (count) {
+		got.push_back(space.Take(count));
+		count -= got.back().count;
 	}
-	std::vector<ExtentAddr> out;
-	while (out.size() < count) {
-		size_t m = 0;
-		for (size_t k = 1; k < free_count.size(); k++) {
-			// The larger share of its extents free, free_count / used.size(), compared without dividing
-			if (free_count[k] * used[m].size() > free_count[m] * used[k].size()) {
-				m = k;
-			}
-		}
-		auto &bits = used[m];
-		for (uint64_t i = first_free[m]; i < bits.size(); i++) {
-			if (!bits[i]) {
-				bits[i] = true;
-				first_free[m] = i + 1;
-				free_count[m]--;
-				out.push_back(MakeExtent(uint32_t(m), i));
-				break;
-			}
-		}
-	}
-	return out;
+	return got;
 }
 
-void Server::Release(ExtentAddr e) {
+void Server::Release(Range range) {
 	if (!read_leases.empty()) {
-		held.emplace_back(index_version, e);
+		held.emplace_back(index_version, range);
 		return;
 	}
-	Free(e);
-}
-
-void Server::Free(ExtentAddr e) {
-	used[ExtentMember(e)][ExtentIndex(e)] = false;
-	free_count[ExtentMember(e)]++;
-	auto &first = first_free[ExtentMember(e)];
-	first = std::min(first, ExtentIndex(e));
+	space.Add(range);
 }
 
 void Server::FreeHeld() {
@@ -179,10 +131,10 @@ void Server::FreeHeld() {
 	for (auto &kv : read_leases) {
 		oldest = std::min(oldest, kv.second.version);
 	}
-	// A lease taken at version v may name an extent released at version v or later
-	auto keep = std::remove_if(held.begin(), held.end(), [&](const std::pair<uint64_t, ExtentAddr> &h) {
+	// A lease taken at version v may name blocks released at version v or later
+	auto keep = std::remove_if(held.begin(), held.end(), [&](const std::pair<uint64_t, Range> &h) {
 		if (h.first < oldest) {
-			Free(h.second);
+			space.Add(h.second);
 			return true;
 		}
 		return false;
@@ -211,15 +163,12 @@ std::vector<std::pair<int, std::vector<uint8_t>>> Server::TakeReplies() {
 }
 
 void Server::Drop(ServedFile &file, uint64_t keep) {
-	while (file.extents.size() > keep) {
-		auto e = file.extents.back();
-		file.extents.pop_back();
-		if (file.persistent) {
-			pending_free.push_back(e);
-		} else {
-			Release(e);
-		}
+	for (auto &range : Cut(file.extents, std::max(keep, file.stored))) {
+		Release(range);
 	}
+	auto named = Cut(file.extents, keep);
+	pending_free.insert(pending_free.end(), named.begin(), named.end());
+	file.stored = std::min(file.stored, keep);
 }
 
 uint64_t Server::NextVersion() {
@@ -231,8 +180,8 @@ uint64_t Server::NextVersion() {
 }
 
 void Server::TruncateFile(ServedFile &file, uint64_t size) {
-	Drop(file, ExtentsFor(size));
-	if (file.extents.size() <= file.unsettled) {
+	Drop(file, BlocksFor(size));
+	if (Blocks(file.extents) <= file.unsettled) {
 		file.unsettled = UINT64_MAX;
 	}
 	file.size = size;
@@ -248,8 +197,9 @@ void Server::Unlink(const std::shared_ptr<ServedFile> &file) {
 }
 
 void Server::FinishUnlink(const std::shared_ptr<ServedFile> &file) {
-	// The table on the drive no longer names the file, so its extents need not wait for another write.
+	// The table on the drive no longer names the file, so its blocks need not wait for another write.
 	file->persistent = false;
+	file->stored = 0;
 	if (file->opens == 0) {
 		Drop(*file, 0);
 	}
@@ -297,6 +247,7 @@ void Server::CheckOwner(const ServedFile &file, int fd) {
 void Server::WriteTable() {
 	Table t;
 	t.generation = generation + 1;
+	std::vector<std::pair<std::shared_ptr<ServedFile>, uint64_t>> stored;
 	for (auto &d : dirs) {
 		Entry e;
 		e.name = d;
@@ -311,7 +262,8 @@ void Server::WriteTable() {
 		Entry e;
 		e.name = f.name;
 		e.size = f.durable;
-		e.extents = f.Settled();
+		e.extents = f.Settled(BlocksFor(f.durable));
+		stored.emplace_back(kv.second, Blocks(e.extents));
 		t.entries.push_back(std::move(e));
 	}
 	try {
@@ -325,8 +277,11 @@ void Server::WriteTable() {
 		exit(2);
 	}
 	generation = t.generation;
-	for (auto e : pending_free) {
-		Release(e);
+	for (auto &s : stored) {
+		s.first->stored = s.second;
+	}
+	for (auto &range : pending_free) {
+		Release(range);
 	}
 	pending_free.clear();
 }
@@ -355,9 +310,9 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 		file->version = NextVersion();
 		file->modified = false;
 	}
-	// The close of the last handle releases the extents leased past the file's size, and all extents of a removed file.
+	// The close of the last handle releases the blocks leased past the file's size, and all blocks of a removed file.
 	// An owner that exited without a commit or a close may not have zeroed all it leased.
-	Drop(*file, file->linked ? std::min(ExtentsFor(file->size), file->unsettled) : 0);
+	Drop(*file, file->linked ? std::min(BlocksFor(file->size), file->unsettled) : 0);
 	file->unsettled = UINT64_MAX;
 }
 
@@ -366,9 +321,9 @@ void Server::EnableCache(uint64_t nbytes, uint64_t fill_max) {
 	for (size_t m = 0; m < pool->MemberCount(); m++) {
 		page = std::max(page, pool->GetMember(m).BlockSize());
 	}
-	if (sb.data_offset % page || sb.extent_size % page) {
-		Fail(EINVAL, "xnvme usfs: the pool's extents of %llu bytes from %llu are not in pages of %u bytes for a cache",
-		     (unsigned long long)sb.extent_size, (unsigned long long)sb.data_offset, page);
+	if (sb.data_offset % page || sb.block_size % page) {
+		Fail(EINVAL, "xnvme usfs: the pool's blocks of %llu bytes from %llu are not in pages of %u bytes for a cache",
+		     (unsigned long long)sb.block_size, (unsigned long long)sb.data_offset, page);
 	}
 	cache_fd = Cache::Create(nbytes, page, fill_max);
 	Cache mapped(cache_fd);
@@ -454,11 +409,12 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 			Fail(ENOENT, "xnvme usfs: this server serves pool '%s', not '%s'", sb.pool_name.c_str(), name.c_str());
 		}
 		conn.hello = true;
-		w.U64(sb.extent_size);
+		w.U64(sb.block_size);
 		w.U64(sb.data_offset);
 		w.U32(uint32_t(sb.members.size()));
-		for (auto &m : sb.members) {
-			w.Str(m);
+		for (size_t m = 0; m < sb.members.size(); m++) {
+			w.Str(sb.members[m]);
+			w.U64(pool->BlocksOn(m));
 		}
 		w.U64(cache_bytes);
 		if (cache_fd >= 0) {
@@ -507,7 +463,7 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		conn.handles[handle] = file;
 		w.U64(handle);
 		w.U64(file->size);
-		w.U64s(file->extents);
+		Put(w, file->extents);
 		w.U8(modified);
 		note = Format("open '%s' flags %u -> handle %llu size %llu extents %zu", name.c_str(), Encode(opts),
 		              (unsigned long long)handle, (unsigned long long)file->size, file->extents.size());
@@ -532,19 +488,24 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 	}
 	case Op::LEASE: {
 		auto file = HandleOf(conn, r.U64());
-		auto count = r.U32();
-		if (count == 0 || count > MAX_LEASE) {
-			Fail(EINVAL, "xnvme usfs: a lease is 1 to %u extents", MAX_LEASE);
+		auto count = r.U64();
+		if (!count) {
+			Fail(EINVAL, "xnvme usfs: a lease of no blocks");
 		}
-		// A leased extent still holds the data of the file that had it before. The client zeroes the parts of it that
+		// A leased block still holds the data of the file that had it before. The client zeroes the parts of it that
 		// become part of the file without being written, see File::LeaseTo and File::ZeroRange.
-		auto got = Allocate(count);
-		if (file->extents.size() < ExtentsFor(file->size)) {
-			file->unsettled = std::min<uint64_t>(file->unsettled, file->extents.size());
+		auto got = Allocate(*file, count);
+		if (Blocks(file->extents) < BlocksFor(file->size)) {
+			file->unsettled = std::min(file->unsettled, Blocks(file->extents));
 		}
-		file->extents.insert(file->extents.end(), got.begin(), got.end());
-		w.U64s(got);
-		note = Format("lease '%s' %u -> extents %zu", file->name.c_str(), count, file->extents.size());
+		w.U32(uint32_t(got.size()));
+		for (auto &range : got) {
+			Append(file->extents, range);
+			w.U64(range.first);
+			w.U64(range.count);
+		}
+		note = Format("lease '%s' %llu -> blocks %llu extents %zu", file->name.c_str(), (unsigned long long)count,
+		              (unsigned long long)Blocks(file->extents), file->extents.size());
 		return;
 	}
 	case Op::COMMIT: {
@@ -732,16 +693,20 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 	case Op::INFO: {
 		w.Str(sb.pool_name);
 		w.U32(sb.layout_version);
-		w.U64(sb.extent_size);
+		w.U64(sb.block_size);
 		w.U64(generation);
 		w.U64(files.size());
 		auto members = pool->Members();
+		std::vector<uint64_t> free_blocks(members.size(), 0);
+		for (auto &area : space.Areas()) {
+			geometry.Count({area.first, area.second}, free_blocks);
+		}
 		w.U32(uint32_t(members.size()));
 		for (size_t m = 0; m < members.size(); m++) {
 			w.Str(members[m].path);
 			w.U64(members[m].size);
-			w.U64(members[m].extents);
-			w.U64(free_count[m]);
+			w.U64(members[m].blocks);
+			w.U64(free_blocks[m]);
 		}
 		return;
 	}
@@ -750,13 +715,14 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		read_leases[lease] = {fd, index_version, false};
 		w.U64(lease);
 		w.U64(index_version);
-		w.U64(sb.extent_size);
+		w.U64(sb.block_size);
 		w.U64(sb.data_offset);
 		w.U32(uint32_t(pool->MemberCount()));
 		for (size_t m = 0; m < pool->MemberCount(); m++) {
 			auto &member = pool->GetMember(m);
 			w.Str(member.Path());
 			w.U64(member.Stripe());
+			w.U64(pool->BlocksOn(m));
 			auto places = member.Places();
 			w.U32(uint32_t(places.size()));
 			for (auto &p : places) {
@@ -771,11 +737,9 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		w.U32(uint32_t(files.size()));
 		for (auto &kv : files) {
 			auto &f = *kv.second;
-			auto settled = f.Settled();
-			settled.resize(std::min<uint64_t>(ExtentsFor(f.size), settled.size()));
 			w.Str(f.name);
 			w.U64(f.size);
-			w.U64s(settled);
+			Put(w, f.Settled(BlocksFor(f.size)));
 		}
 		note = Format("index -> lease %llu version %llu files %zu", (unsigned long long)lease,
 		              (unsigned long long)index_version, files.size());

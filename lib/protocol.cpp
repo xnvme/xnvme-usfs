@@ -61,13 +61,13 @@ void SendFrame(int fd, const std::vector<uint8_t> &body) {
 	WriteAll(fd, w.buf.data(), w.buf.size());
 }
 
-bool RecvFrame(int fd, std::vector<uint8_t> &body) {
+bool RecvFrame(int fd, std::vector<uint8_t> &body, uint32_t most) {
 	uint8_t len[4];
 	if (!ReadAll(fd, len, sizeof(len))) {
 		return false;
 	}
 	uint32_t n = Reader(len, 4).U32();
-	if (n > MAX_FRAME) {
+	if (n > most) {
 		Fail(EPROTO, "xnvme usfs: frame of %u bytes exceeds the limit", n);
 	}
 	body.resize(n);
@@ -158,11 +158,12 @@ Client::Client(const std::string &socket_path, const std::string &pool) {
 		w.Str(pool);
 		auto body = Call(w.buf);
 		Reader r(body.data(), body.size());
-		hello.extent_size = r.U64();
+		hello.block_size = r.U64();
 		hello.data_offset = r.U64();
 		auto n = r.U32();
 		for (uint32_t i = 0; i < n; i++) {
 			hello.members.push_back(r.Str());
+			hello.blocks.push_back(r.U64());
 		}
 		hello.cache_bytes = r.U64();
 		if (hello.cache_bytes) {
@@ -260,7 +261,7 @@ Opened Client::Open(const std::string &name, const OpenOptions &opts) {
 	Opened o;
 	o.handle = r.U64();
 	o.size = r.U64();
-	o.extents = r.U64s();
+	o.extents = GetExtents(r);
 	o.modified = r.U8() != 0;
 	return o;
 }
@@ -272,14 +273,19 @@ void Client::Close(uint64_t handle, uint64_t size) {
 	Call(w.buf);
 }
 
-std::vector<ExtentAddr> Client::Lease(uint64_t handle, uint32_t count) {
+std::vector<Range> Client::Lease(uint64_t handle, uint64_t count) {
 	XNVME_USFS_TRACE("lease", "", handle, count);
 	auto w = Request(Op::LEASE);
 	w.U64(handle);
-	w.U32(count);
+	w.U64(count);
 	auto body = Call(w.buf);
 	Reader r(body.data(), body.size());
-	return r.U64s();
+	std::vector<Range> ranges(r.U32());
+	for (auto &range : ranges) {
+		range.first = r.U64();
+		range.count = r.U64();
+	}
+	return ranges;
 }
 
 void Client::Commit(uint64_t handle, uint64_t size) {
@@ -372,7 +378,7 @@ PoolStats Client::Info() {
 	PoolStats s;
 	s.name = r.Str();
 	s.layout_version = r.U32();
-	s.extent_size = r.U64();
+	s.block_size = r.U64();
 	s.generation = r.U64();
 	s.files = r.U64();
 	auto n = r.U32();
@@ -380,9 +386,9 @@ PoolStats Client::Info() {
 		MemberInfo m;
 		m.path = r.Str();
 		m.size = r.U64();
-		m.extents = r.U64();
+		m.blocks = r.U64();
 		s.members.push_back(m);
-		s.free_extents.push_back(r.U64());
+		s.free_blocks.push_back(r.U64());
 	}
 	return s;
 }
@@ -393,12 +399,13 @@ Index Client::MakeIndex() {
 	Index ix;
 	ix.lease = r.U64();
 	ix.version = r.U64();
-	ix.extent_size = r.U64();
+	ix.block_size = r.U64();
 	ix.data_offset = r.U64();
 	ix.members.resize(r.U32());
 	for (auto &m : ix.members) {
 		m.path = r.Str();
 		m.stripe = r.U64();
+		m.blocks = r.U64();
 		m.places.resize(r.U32());
 		for (auto &p : m.places) {
 			p.drive = r.Str();
@@ -413,7 +420,7 @@ Index Client::MakeIndex() {
 	for (auto &f : ix.files) {
 		f.name = r.Str();
 		f.size = r.U64();
-		f.extents = r.U64s();
+		f.extents = GetExtents(r);
 	}
 	return ix;
 }

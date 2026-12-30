@@ -101,7 +101,7 @@ static constexpr size_t OFF_VERSION = 8;
 static constexpr size_t OFF_INDEX = 12;
 static constexpr size_t OFF_COUNT = 16;
 static constexpr size_t OFF_UUID = 24;
-static constexpr size_t OFF_EXTENT = 40;
+static constexpr size_t OFF_BLOCK = 40;
 static constexpr size_t OFF_SLOT = 48;
 static constexpr size_t OFF_DATA = 56;
 static constexpr size_t OFF_NAME = 64;
@@ -144,7 +144,7 @@ void Superblock::Encode(uint8_t *block) const {
 	Put32(block + OFF_INDEX, member_index);
 	Put32(block + OFF_COUNT, uint32_t(members.size()));
 	memcpy(block + OFF_UUID, pool_uuid, sizeof(pool_uuid));
-	Put64(block + OFF_EXTENT, extent_size);
+	Put64(block + OFF_BLOCK, block_size);
 	Put64(block + OFF_SLOT, slot_size);
 	Put64(block + OFF_DATA, data_offset);
 	memcpy(block + OFF_NAME, pool_name.data(), pool_name.size());
@@ -173,10 +173,10 @@ Superblock Superblock::Decode(const uint8_t *block, const std::string &where) {
 		Fail(EINVAL, "xnvme usfs: %s has a corrupt superblock: member %u of %u", where.c_str(), sb.member_index, count);
 	}
 	memcpy(sb.pool_uuid, block + OFF_UUID, sizeof(sb.pool_uuid));
-	sb.extent_size = Get64(block + OFF_EXTENT);
+	sb.block_size = Get64(block + OFF_BLOCK);
 	sb.slot_size = Get64(block + OFF_SLOT);
 	sb.data_offset = Get64(block + OFF_DATA);
-	if (sb.extent_size < MIN_EXTENT_SIZE || sb.data_offset < SUPERBLOCK_SIZE + 2 * sb.slot_size) {
+	if (sb.block_size < MIN_BLOCK_SIZE || sb.data_offset < SUPERBLOCK_SIZE + 2 * sb.slot_size) {
 		Fail(EINVAL, "xnvme usfs: %s has a corrupt superblock: inconsistent geometry", where.c_str());
 	}
 	sb.pool_name = FixedString(block + OFF_NAME, MAX_POOL_NAME);
@@ -189,7 +189,7 @@ Superblock Superblock::Decode(const uint8_t *block, const std::string &where) {
 // A table slot starts with this header; the CRC covers the header, its CRC field zeroed, and the payload.
 static const uint8_t TABLE_MAGIC[8] = {'X', 'N', 'V', 'M', 'E', 'M', 'A', 'P'};
 static constexpr size_t TABLE_HEADER = 64;
-//! The room a slot has besides that for the addresses of the pool's extents.
+//! The room a slot has besides that for the pool's extents, at most one a block.
 static constexpr uint64_t TABLE_NAMES = 1ULL << 20;
 static constexpr size_t TOFF_CRC = 12;
 static constexpr size_t TOFF_UUID = 16;
@@ -208,7 +208,7 @@ static std::vector<uint8_t> EncodeTable(const Table &table, const Superblock &sb
 		w.U8(uint8_t(e.kind));
 		w.Str(e.name);
 		w.U64(e.size);
-		w.U64s(e.extents);
+		Put(w, e.extents);
 	}
 	auto &buf = w.buf;
 	uint64_t payload = buf.size() - TABLE_HEADER;
@@ -251,7 +251,7 @@ static bool DecodeTable(std::vector<uint8_t> &slot, const Superblock &sb, Table 
 		e.kind = EntryKind(r.U8());
 		e.name = r.Str();
 		e.size = r.U64();
-		e.extents = r.U64s();
+		e.extents = GetExtents(r);
 		table.entries.push_back(std::move(e));
 	}
 	return true;
@@ -1679,12 +1679,12 @@ static bool HoldsSuperblock(Member &member) {
 }
 
 std::unique_ptr<Pool> Pool::Format(const std::string &name, const std::vector<std::string> &members,
-                                   const Access &access, uint64_t extent_size, bool overwrite) {
+                                   const Access &access, uint64_t block_size, bool overwrite) {
 	ValidateAccess(access);
 	CheckNames(name, members);
-	if (extent_size < MIN_EXTENT_SIZE || (extent_size & (extent_size - 1))) {
-		Fail(EINVAL, "xnvme usfs: the extent size is a power of two of at least %llu bytes",
-		     (unsigned long long)MIN_EXTENT_SIZE);
+	if (block_size < MIN_BLOCK_SIZE || (block_size & (block_size - 1))) {
+		Fail(EINVAL, "xnvme usfs: the block size is a power of two of at least %llu bytes",
+		     (unsigned long long)MIN_BLOCK_SIZE);
 	}
 	auto pool = std::unique_ptr<Pool>(new Pool());
 	for (auto &m : members) {
@@ -1698,18 +1698,19 @@ std::unique_ptr<Pool> Pool::Format(const std::string &name, const std::vector<st
 		}
 	}
 
-	// A slot has room for the address of every extent of the pool, 8 bytes each, and 1 MiB for the names and sizes.
+	// A slot has room for an extent for every block of the pool, the most that its files can have, and 1 MiB for the
+	// names and sizes.
 	auto &sb = pool->superblock;
-	uint64_t total_extents = 0;
+	uint64_t total_blocks = 0;
 	for (auto &m : pool->members) {
-		total_extents += m->Size() / extent_size;
+		total_blocks += m->Size() / block_size;
 	}
-	sb.extent_size = extent_size;
-	sb.slot_size = AlignUp(TABLE_NAMES + total_extents * 8, SUPERBLOCK_SIZE);
+	sb.block_size = block_size;
+	sb.slot_size = AlignUp(TABLE_NAMES + total_blocks * EXTENT_BYTES, SUPERBLOCK_SIZE);
 	sb.data_offset = AlignUp(SUPERBLOCK_SIZE + 2 * sb.slot_size, DATA_ALIGN);
-	if (smallest < sb.data_offset + extent_size) {
-		Fail(EINVAL, "xnvme usfs: a member of %llu bytes holds no extent of %llu bytes after its metadata area",
-		     (unsigned long long)smallest, (unsigned long long)extent_size);
+	if (smallest < sb.data_offset + block_size) {
+		Fail(EINVAL, "xnvme usfs: a member of %llu bytes holds no block of %llu bytes after its metadata area",
+		     (unsigned long long)smallest, (unsigned long long)block_size);
 	}
 
 	std::random_device rd;
@@ -1790,7 +1791,7 @@ std::unique_ptr<Pool> Pool::Open(const std::string &name, const std::vector<std:
 			if (memcmp(sb.pool_uuid, first.pool_uuid, sizeof(sb.pool_uuid)) != 0) {
 				Fail(EINVAL, "xnvme usfs: %s belongs to another instance of pool '%s'", where.c_str(), name.c_str());
 			}
-			if (sb.extent_size != first.extent_size || sb.slot_size != first.slot_size ||
+			if (sb.block_size != first.block_size || sb.slot_size != first.slot_size ||
 			    sb.data_offset != first.data_offset) {
 				Fail(EINVAL, "xnvme usfs: %s has another geometry than member 0", where.c_str());
 			}
@@ -1803,11 +1804,23 @@ std::unique_ptr<Pool> Pool::Open(const std::string &name, const std::vector<std:
 		pool->members.push_back(std::move(member));
 	}
 	pool->superblock.member_index = 0;
+	if (pool->superblock.slot_size < TABLE_NAMES + pool->Shape().Blocks() * EXTENT_BYTES) {
+		Fail(EINVAL, "xnvme usfs: the table slots of pool '%s' have no room for the extents of all its blocks",
+		     name.c_str());
+	}
 	return pool;
 }
 
-uint64_t Pool::ExtentsOn(size_t member) const {
-	return (members[member]->Size() - superblock.data_offset) / superblock.extent_size;
+uint64_t Pool::BlocksOn(size_t member) const {
+	return (members[member]->Size() - superblock.data_offset) / superblock.block_size;
+}
+
+Geometry Pool::Shape() const {
+	std::vector<uint64_t> blocks;
+	for (size_t m = 0; m < members.size(); m++) {
+		blocks.push_back(BlocksOn(m));
+	}
+	return Geometry(blocks);
 }
 
 uint64_t Pool::EntryBytes(const std::string &name) {
@@ -1816,22 +1829,13 @@ uint64_t Pool::EntryBytes(const std::string &name) {
 }
 
 uint64_t Pool::EntriesRoom() const {
-	uint64_t extents = 0;
-	for (size_t m = 0; m < members.size(); m++) {
-		extents += ExtentsOn(m) * sizeof(ExtentAddr);
-	}
-	uint64_t slot = superblock.slot_size;
-	return std::max(TABLE_NAMES, slot > extents ? slot - extents : 0) - TABLE_HEADER - sizeof(uint32_t);
-}
-
-uint64_t Pool::AddressesRoom() const {
-	return superblock.slot_size > TABLE_NAMES ? (superblock.slot_size - TABLE_NAMES) / sizeof(ExtentAddr) : 0;
+	return superblock.slot_size - Shape().Blocks() * EXTENT_BYTES - TABLE_HEADER - sizeof(uint32_t);
 }
 
 std::vector<MemberInfo> Pool::Members() const {
 	std::vector<MemberInfo> info;
 	for (size_t i = 0; i < members.size(); i++) {
-		info.push_back({members[i]->Path(), members[i]->Size(), ExtentsOn(i)});
+		info.push_back({members[i]->Path(), members[i]->Size(), BlocksOn(i)});
 	}
 	return info;
 }
@@ -1840,8 +1844,13 @@ Table Pool::ReadTable() {
 	Table best;
 	bool found = false;
 	for (int slot = 0; slot < 2; slot++) {
-		std::vector<uint8_t> buf(superblock.slot_size);
-		members[0]->Read(buf.data(), buf.size(), SUPERBLOCK_SIZE + slot * superblock.slot_size);
+		uint64_t at = SUPERBLOCK_SIZE + slot * superblock.slot_size;
+		std::vector<uint8_t> buf(SUPERBLOCK_SIZE);
+		members[0]->Read(buf.data(), buf.size(), at);
+		// The slot has room for far more than most tables need
+		uint64_t payload = std::min(Get64(buf.data() + TOFF_LEN), superblock.slot_size - TABLE_HEADER);
+		buf.resize(AlignUp(TABLE_HEADER + payload, SUPERBLOCK_SIZE));
+		members[0]->Read(buf.data(), buf.size(), at);
 		Table t;
 		bool valid = false;
 		try {

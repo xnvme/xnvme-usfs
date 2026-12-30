@@ -13,7 +13,7 @@ that store the files of those engines on xnvme usfs, the documentation, and the
 cijoe workflows that build and test all of them.
 
 The drives of a file system form a pool. A pool is a set of members, and the
-bytes of each file are stored in extents that are striped over the members.
+bytes of each file are stored in extents, which are striped over the members.
 `xnvme usfs serve` serves the metadata of one pool on a Unix socket. The file
 data does not pass through that server. Each client process reads and writes
 the extents of its files on its own NVMe queues, either through xNVMe's uPCIe

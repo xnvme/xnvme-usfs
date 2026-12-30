@@ -22,7 +22,7 @@ design names and the code does not implement.
 2. The drives run at their bandwidth: each thread has a deep asynchronous
    queue on each drive, spill writes are written behind, and threads share
    a queue only when the drive has none left.
-3. A pool has several drives from the start. Extents are striped across the
+3. A pool has several drives from the start. Blocks of 256 KiB are striped across the
    drives, so that bandwidth grows with the number of drives.
 4. A block can be read into memory other than host memory. A read can
    transfer a block from a drive to an accelerator's memory peer to peer, so
@@ -95,8 +95,8 @@ stat, list, mkdir, rmdir, remove, rename, info and modify, and for read leases
 index, watch and release.
 
 The adapter runs inside the engine's process. Through `libxnvme-usfs`, the
-adapter opens and closes files on the socket, leases whole extents (64 MiB
-each by default), maps the engine's file offsets to its leased extents
+adapter opens and closes files on the socket, leases blocks (256 KiB
+each by default), maps the engine's file offsets to the members
 itself, commits a file's size and extent map when the engine syncs the file,
 and removes files. Reads and writes of file data do not use the socket.
 
@@ -135,8 +135,8 @@ socket. The index holds every file's size and extents, and where each
 member's drives start on their namespaces. The server grants the index under
 a read lease. The reader addresses the drives itself through HOMI.
 
-While a read lease is held, `xnvme usfs serve` allocates no extent that the
-index names to another file. An extent that a truncate or a removal frees
+While a read lease is held, `xnvme usfs serve` allocates no block that the
+index names to another file. A block that a truncate or a removal frees
 stays allocated until every read lease taken at or before that moment is
 released, or the connection that holds the lease closes.
 
@@ -147,30 +147,30 @@ one.
 
 Bytes that an engine overwrites in place change under the reader without an
 answer to the watch, as they would under a reader of a kernel file system.
-The read lease protects extents, not their contents.
+The read lease protects blocks, not their contents.
 
 ### Failure
 
 When DuckDB exits or crashes, its connection closes. `xnvme usfs serve` then
-closes DuckDB's files, and frees the extents leased past the size it last
+closes DuckDB's files, and frees the blocks leased past the size it last
 received for each file. Files that DuckDB never synced, its spill files among
-them, stay in the server's namespace with their extents until they are
+them, stay in the server's namespace with their blocks until they are
 removed or the server stops. The table does not name these files, so a
-restarted server does not have them and their extents are free.
+restarted server does not have them and their blocks are free.
 
 When `xnvme usfs serve` exits or crashes, the table on the drive is
 authoritative. A restarted server reads the table, and DuckDB's next open
 goes through the restarted server. The restarted server does not have the
-extents leased since the last table write, and may lease them again. The
+blocks leased since the last table write, and may lease them again. The
 library therefore fails reads and writes of the files it opened before with
 `ENOTCONN` once the server's socket is closed. The library checks this before
-each extent of a request, so the commands for the current extent still complete
+each piece of a request, so the commands for the current piece still complete
 after the server exits.
 
 ### Trust
 
 A queue from HOMI can address the whole namespace. A client is trusted to
-write only to the extents it has leased. Restricting a client to its extents
+write only to the blocks it has leased. Restricting a client to its blocks
 would need one namespace per client or support from the IOMMU, and is outside
 the design.
 
@@ -220,19 +220,46 @@ temp_directory = 'xnvme-usfs://pool0/tmp'` stores the spill files there.
 
 A *pool* is one or more NVMe namespaces, its *members*. Each member starts
 with a superblock that names the pool, its members, its layout version (2),
-its extent size (default 64 MiB) and its geometry. Two table slots follow the
+its block size (default 256 KiB) and its geometry. Two table slots follow the
 superblock, and the data area follows the slots. The data area is divided
-into extents. Only the slots of member 0 are used. Every member reserves the
+into blocks. Only the slots of member 0 are used. Every member reserves the
 space for the slots, so all members have the same data offset.
 
 The *table* holds the pool's namespace and extent maps: every directory, and
-every file with its durable size and its extents in file-offset order.
+every file with its durable size and its extents in file-offset order. An extent is a first logical
+block, a first physical block and a number of blocks, with no maximum length.
 `xnvme usfs serve` writes the whole table, copy-on-write, to the slot that the
 table's generation selects, and flushes the member. The table's header
 carries the pool's UUID and a CRC-32. A torn write fails the checksum, and a
 table that an earlier pool left on the same drive has another UUID, so
 `xnvme usfs serve` reads neither back. On start, `xnvme usfs serve` takes the
 valid slot with the higher generation.
+
+### Striping and extents
+
+A pool that striped its files over the drives in the unit in which it allocated
+space, and stored the address of each unit, had to choose between bandwidth and
+the cost of a sync. The server writes the whole table at every sync. Measured on
+two Samsung 980 PRO through HOMI, with one thread:
+
+| Unit | Read 1 MiB, 8 in flight | Write 1 MiB, 8 in flight | 4 KiB write and sync, 1 TB in the pool |
+|---|--:|--:|--:|
+| 256 KiB | 13.8 GB/s | 9.7 GB/s | 159 ms |
+| 4 MiB | 13.8 GB/s | 9.7 GB/s | 8.7 ms |
+| 64 MiB | 7.6 GB/s | 5.5 GB/s | 3.8 ms |
+
+xnvme usfs therefore stripes below the files. The pool is one address space,
+striped in blocks of 256 KiB, and a file is a list of extents in that space. A
+range of any length takes 24 bytes in the table, whatever the number of drives
+it is spread over. The address space of a pool with drives of different sizes
+ends with a part that only the larger drives have, which has their bandwidth
+only.
+
+The table is large where the free space is fragmented and files consist of many
+short extents. The worst case, an extent for each block, is 92 MB for 1 TB of
+data, all of which a sync writes. xnvme usfs does not defragment.
+[Extents and striping](concepts/extents.md) specifies the mapping and the
+allocation.
 
 ### Which files are in the table
 
@@ -255,36 +282,36 @@ gone, and the next client can read it, as a closed file remains in the
 kernel's page cache. The file is lost when `xnvme usfs serve` stops, as a crash
 of a kernel loses a file that was never synced.
 
-When a truncate or a removal takes extents from a file in the table, the
-extents become free only after `xnvme usfs serve` has written a table without
+When a truncate or a removal takes blocks from a file in the table, the
+blocks become free only after `xnvme usfs serve` has written a table without
 them.
 
 ### Zeros past the end of a file
 
-`xnvme usfs serve` leases an extent as it is on the drive, holding what an
+`xnvme usfs serve` leases a block as it is on the drive, holding what an
 earlier file wrote there. The bytes of a file below its size that nothing
 wrote must read as zeros, and the library zeroes them when they become part
 of the file: the gap between the end of a file and a write that starts past
 it, the range up to a larger size that a truncate sets, and the part of a
-newly leased extent that lies below the size, where a truncate made the file
-larger than its extents. The whole blocks of such a range are cleared with
+newly leased block that lies below the size, where a truncate made the file
+larger than its blocks. The whole logical blocks of such a range are cleared with
 the Write Zeroes command where the controller has it. The bytes past the end
 of a file are not zeroed, and a truncate that makes a file smaller writes
 nothing.
 
-A client can exit after such a lease and before it has zeroed the extents. The
-extents that a client leases below the size of a file therefore do not count as
+A client can exit after such a lease and before it has zeroed the blocks. The
+blocks that a client leases below the size of a file therefore do not count as
 part of the file until the client's next commit or close: the table, the index
 and the FUSE view omit them, and `xnvme usfs serve` frees them when the client
 exits. The data that the client wrote there since its last sync is then lost.
 
 An append, the common case, starts at the end of the file and leaves no gap,
-so it costs no zeroing. Zeroing an extent when it is leased, as the server
-did before, writes each extent twice on a drive without Write Zeroes: once
+so it costs no zeroing. Zeroing a block when it is leased, as the server
+did before, writes each block twice on a drive without Write Zeroes: once
 with zeros, and once with the file's data.
 
 A write past the end sets the new size when it is submitted. A read that
-races such a write can return what the extents held before, which may be the
+races such a write can return what the blocks held before, which may be the
 data of an earlier file.
 
 ### Appends
@@ -323,10 +350,10 @@ asynchronously on the calling thread and reaps it later. A read of a spill file
 copies the bytes of the writes still in flight over the bytes that the drives
 returned.
 
-A request that covers extents on several members is submitted one command per
+A request that covers blocks on several members is submitted one command per
 member in turn. A member's queue holds 32 commands, and submitting to a full
-queue waits. A thread that submitted all of a 64 MiB extent before the next one
-would therefore leave the other members idle for most of the request.
+queue waits. A thread that submitted all that one member has of a large request before
+the rest would therefore leave the other members idle for most of the request.
 
 ### Threads share queues when a drive has none left
 
@@ -473,11 +500,9 @@ rounding to whole chunks, and any other md feature. With HOMI stopped, the
 kernel assembles the set again and reads the pool's bytes where xnvme usfs
 wrote them.
 
-The extent remains the unit of allocation, over members that may each be a
-stripe set. A set spreads every file over all its drives. Several sets in one
-pool keep placement per set, so a file's extents on one member lie on that
-member's drives only. That property is what would let one accelerator, with
-the drives under its PCIe switch, read only the extents on its own drives.
+The pool stripes blocks over its members, each of which may be a stripe set, so
+a file is spread over all drives of all sets. An accelerator that is to read
+only from the drives under its PCIe switch needs a pool of those drives.
 
 The kernel does not offer the composite mapping in one place. On XFS over md,
 FIEMAP returns offsets in the array. Turning the offsets into drives and
@@ -543,7 +568,7 @@ The cache is shared by every client of the server, not kept per process. The
 data of a file survives the process that read it, as the page cache's does, so
 the next process that opens the file finds it cached, and all clients share
 one budget of memory. A page is keyed by its place on the member rather than
-by a file, so the cache needs no invalidation when the server frees an extent
+by a file, so the cache needs no invalidation when the server frees a block
 and leases it to another file: every write removes what it overwrites, and a
 page always holds what the drive holds. [The cache](concepts/cache.md)
 specifies the cache, its tokens and its locks.
@@ -598,8 +623,8 @@ that the session opened, and files that are shared by every handle a process
 has on one name.
 
 The interface is asynchronous at its core. `File::Submit` starts a request, a
-read or a write of a range of a file. `File::Submit` splits the range at extent
-boundaries and starts every piece on the queue of its member, so a range that
+read or a write of a range of a file. `File::Submit` splits the range where it
+continues on another member and starts every piece on the queue of its member, so a range that
 spans members has commands in flight on all of them, and then returns. The
 thread that submitted the request reaps it with `Poll`, which does not wait, or
 with `Wait`. The library has no background thread for I/O. Every submission and
@@ -771,12 +796,11 @@ The design names the following, and the code does not have them:
   are the interface such a process would use; this repository has no such
   process.
 * a topology table that pairs each accelerator with the drives under its PCIe
-  switch or root port, so that an accelerator reads only the extents on those
+  switch or root port, so that an accelerator reads from a pool of those
   drives
 * an xnvme usfs backend in xal. The requests it would use, index, watch and
   release, are in the server and in `Client` of `lib/protocol.hpp`. The C
-  interface does not offer them. xal's extents would also need to name the
-  member they lie on, or its reads would have to go through the striping of
-  xnvme usfs.
-* restricting a client to the extents it has leased
+  interface does not offer them. xal's reads would also have to go through the
+  striping of xnvme usfs.
+* restricting a client to the blocks it has leased
 * a writable view

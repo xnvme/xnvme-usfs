@@ -2,11 +2,11 @@
 //
 // SPDX-License-Identifier: BSD-3-Clause
 //
-// One write and one read of an extent on each of a pool's members: the bytes read are those written, and while each
+// One write and one read of a block on each of a pool's members: the bytes read are those written, and while each
 // request runs, no member has completed more than 33 commands more than another. That is a queue's depth and one command,
-// the most that members taking turns can differ by; a request that starts all of one extent before the next puts the
-// first member further ahead, by all of the extent's commands but those in its queue. Run beside the server of a pool
-// with that many members, two or more, all empty, and extents of 64 MiB, with XNVME_USFS_SOCKET_DIR and
+// the most that members taking turns can differ by; a request that starts all of one block before the next puts the
+// first member further ahead, by all of the block's commands but those in its queue. Run beside the server of a pool
+// with that many members, two or more, all empty, and blocks of 64 MiB, with XNVME_USFS_SOCKET_DIR and
 // XNVME_USFS_HOMI_ID set, or XNVME_USFS_BACKEND, and with no cache in the server.
 //
 //   xnvme-test-usfs-turns POOL MEMBERS
@@ -91,21 +91,21 @@ int main(int argc, char **argv) {
 		Access access;
 		access.homi_id = homi ? uint32_t(strtoul(homi, nullptr, 10)) : 0;
 		auto session = std::make_shared<Session>(argv[1], std::string(dir) + "/" + argv[1] + ".sock", access);
-		uint64_t extent = session->extent_size, total = n_members * extent, command = 0;
+		uint64_t block = session->block_size, total = n_members * block, command = 0;
 		std::vector<Count *> writes, reads;
 		for (unsigned m = 0; m < n_members; m++) {
-			auto &member = session->MemberOf(MakeExtent(m, 0));
+			auto &member = session->MemberAt(m);
 			writes.push_back(&member.stats.write_bytes);
 			reads.push_back(&member.stats.read_bytes);
 			command = std::max(command, uint64_t(member.CommandBytes()));
 		}
-		auto one_extent_each = [&](const std::vector<Count *> &counts, const std::vector<uint64_t> &before) {
+		auto one_block_each = [&](const std::vector<Count *> &counts, const std::vector<uint64_t> &before) {
 			for (size_t m = 0; m < counts.size(); m++) {
-				CHECK(*counts[m] - before[m] == extent);
+				CHECK(*counts[m] - before[m] == block);
 			}
 		};
-		// Fewer commands an extent, and starting one extent before the next would stay within the limit too
-		CHECK(extent / command >= 3 * MOST_AHEAD);
+		// Fewer commands a block, and starting one block before the next would stay within the limit too
+		CHECK(block / command >= 3 * MOST_AHEAD);
 
 		std::vector<uint64_t> words(total / sizeof(uint64_t));
 		for (size_t i = 0; i < words.size(); i++) {
@@ -117,9 +117,9 @@ int main(int argc, char **argv) {
 			before.push_back(*c);
 		}
 		uint64_t ahead = MostAhead(writes, [&] { file->Write(words.data(), total, 0); });
-		one_extent_each(writes, before);
+		one_block_each(writes, before);
 		printf("write: at most %llu of %llu commands ahead\n", (unsigned long long)(ahead / command),
-		       (unsigned long long)(extent / command));
+		       (unsigned long long)(block / command));
 		CHECK(ahead <= MOST_AHEAD * command);
 
 		std::fill(words.begin(), words.end(), 0);
@@ -128,9 +128,9 @@ int main(int argc, char **argv) {
 			before.push_back(*c);
 		}
 		ahead = MostAhead(reads, [&] { CHECK(file->Read(words.data(), total, 0) == total); });
-		one_extent_each(reads, before);
+		one_block_each(reads, before);
 		printf("read: at most %llu of %llu commands ahead\n", (unsigned long long)(ahead / command),
-		       (unsigned long long)(extent / command));
+		       (unsigned long long)(block / command));
 		CHECK(ahead <= MOST_AHEAD * command);
 		size_t wrong = 0;
 		for (size_t i = 0; i < words.size(); i++) {
@@ -139,7 +139,7 @@ int main(int argc, char **argv) {
 		CHECK(wrong == 0);
 
 		// Cut inside a block at both ends, so the commands are not the ones of the write
-		uint64_t from = extent / 2 + 12345, n = total - extent + 54321;
+		uint64_t from = block / 2 + 12345, n = total - block + 54321;
 		std::vector<uint8_t> part(n);
 		CHECK(file->Read(part.data(), n, from) == n);
 		CHECK(memcmp(part.data(), reinterpret_cast<uint8_t *>(words.data()) + from, n) == 0);

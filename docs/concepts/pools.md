@@ -52,20 +52,22 @@ Every member has the same layout, with the same offsets:
 | 0 | 4 KiB | The superblock |
 | 4 KiB | `slot_size` | Table slot 0 |
 | 4 KiB + `slot_size` | `slot_size` | Table slot 1 |
-| `data_offset` | to the end | The data area, divided into extents of `extent_size` |
+| `data_offset` | to the end | The data area, divided into blocks of `block_size` |
 
 The table is stored only in the table slots of member 0. The other members
 reserve the same space and do not use it, so the data area starts at the same
 offset on every member. [Leases and commits](leases.md) describes the table.
 
-`mkfs` computes the geometry. `slot_size` is 1 MiB plus 8 bytes for each extent
-of the pool, rounded up to a multiple of 4 KiB. For this computation, the
-number of extents of the pool is the sum over the members of the member's size
-divided by `extent_size`, rounded down. `data_offset` is 4 KiB plus two slots,
-rounded up to a multiple of 1 MiB. A member holds `(size - data_offset) /
-extent_size` extents, rounded down, where `size` is the member's size in bytes.
-`mkfs` fails with `EINVAL` when the smallest member is smaller than
-`data_offset` plus one extent.
+`mkfs` computes the geometry. `slot_size` is 1 MiB plus 24 bytes for each block
+of the pool, the size of one extent, rounded up to a multiple of 4 KiB. A slot
+therefore has room for the table of a pool in which every extent is one block.
+For this computation, the number of blocks of the pool is the sum over the
+members of the member's size divided by `block_size`, rounded down.
+`data_offset` is 4 KiB plus two slots, rounded up to a multiple of 1 MiB. In a
+pool of four equal members with blocks of 256 KiB, `data_offset` is 0.07% of a
+member. A member holds `(size - data_offset) / block_size` blocks, rounded down,
+where `size` is the member's size in bytes. `mkfs` fails with `EINVAL` when the
+smallest member is smaller than `data_offset` plus one block.
 
 ## The superblock
 
@@ -75,11 +77,11 @@ names are padded with NUL bytes:
 | Offset | Size | Field |
 |--|--|--|
 | 0 | 8 | The magic, `XNVMEFS` and a NUL byte |
-| 8 | 4 | The layout version, 2 |
+| 8 | 4 | The layout version, 3 |
 | 12 | 4 | The index of this member in the pool |
 | 16 | 4 | The number of members |
 | 24 | 16 | The pool's UUID, which `mkfs` generates at random |
-| 40 | 8 | `extent_size` in bytes |
+| 40 | 8 | `block_size` in bytes |
 | 48 | 8 | `slot_size` in bytes |
 | 56 | 8 | `data_offset` in bytes |
 | 64 | 64 | The pool's name |
@@ -92,8 +94,8 @@ function.
 
 ## Formatting a pool
 
-`mkfs` verifies the names and verifies that the extent size is a power of two
-of at least 64 KiB. The default extent size is 64 MiB. `mkfs` opens every
+`mkfs` verifies the names and verifies that the block size is a power of two
+of at least 64 KiB. The default block size is 256 KiB. `mkfs` opens every
 member and fails with `EEXIST` when a member starts with the superblock's
 magic, unless `--overwrite`, or `-f` for `mkfs.xnvme-usfs`, is given. `mkfs`
 then does the following, in this order:
@@ -113,11 +115,13 @@ verify the following:
 * that the pool's name is the name given
 * that the list of members is exactly the list given, in the same order
 * that the member's index is the member's position in that list
-* that the UUID, `extent_size`, `slot_size` and `data_offset` equal those of
+* that the UUID, `block_size`, `slot_size` and `data_offset` equal those of
   member 0
 * that the member is not smaller than `data_offset`
+* that a table slot has room for an extent for every block of the pool
 
-Each failed check fails the open with `EINVAL` and a message that names the
+A pool of an earlier layout version cannot be opened or converted, and must be
+formatted again. Each failed check fails the open with `EINVAL` and a message that names the
 member.
 
 `xnvme usfs serve` then reads the table and keeps the pool's metadata in memory
