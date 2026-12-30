@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: Simon A. F. Lund <os@safl.dk>
+//
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// Requests that 'xnvme usfs serve' fails, and what they leave: a client that sends part of a request delays no other, a
+// file is no directory, a size has a limit, the extents of a truncated file can be leased at once, and when the
+// table has no room for another name, the files committed before can still be committed and removed. Run beside the
+// server of an empty pool with XNVME_USFS_SOCKET_DIR set.
+//
+//   xnvme-test-usfs-requests POOL
+
+#include "error.hpp"
+#include "protocol.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <vector>
+
+using namespace xnvme_usfs;
+
+static int failures;
+
+#define CHECK(cond)                                                                                                    \
+	do {                                                                                                               \
+		if (!(cond)) {                                                                                                 \
+			fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #cond);                                                 \
+			failures++;                                                                                                \
+		}                                                                                                              \
+	} while (0)
+
+//! The errno 'call' fails with, or 0.
+template <class F>
+static int Code(F call) {
+	try {
+		call();
+		return 0;
+	} catch (Error &err) {
+		return err.Code();
+	}
+}
+
+static uint64_t FreeExtents(Client &c) {
+	uint64_t n = 0;
+	for (auto f : c.Info().free_extents) {
+		n += f;
+	}
+	return n;
+}
+
+static void Make(Client &c, const std::string &name) {
+	auto o = c.Open(name, OpenOptions{true, false, false});
+	try {
+		c.Commit(o.handle, 0);
+	} catch (Error &) {
+		c.Close(o.handle, 0);
+		throw;
+	}
+	c.Close(o.handle, 0);
+}
+
+static void PartOfARequest(Client &c, const std::string &socket_path) {
+	struct sockaddr_un addr = {};
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path, socket_path.data(), socket_path.size());
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	CHECK(connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) == 0);
+	// A length of 100 bytes, and one of them
+	const uint8_t part[5] = {100, 0, 0, 0, 1};
+	CHECK(send(fd, part, sizeof(part), 0) == ssize_t(sizeof(part)));
+	auto start = std::chrono::steady_clock::now();
+	c.StatName("nothing");
+	c.StatName("nothing");
+	CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+	close(fd);
+}
+
+static void Names(Client &c) {
+	Make(c, "file");
+	OpenOptions create {true, false, false};
+	CHECK(Code([&] { c.Open("file/below", create); }) == ENOTDIR);
+	CHECK(Code([&] { c.Open("file/far/below", create); }) == ENOTDIR);
+	CHECK(Code([&] { c.Mkdir("file/below"); }) == ENOTDIR);
+	Make(c, "other");
+	CHECK(Code([&] { c.Rename("other", "file/below"); }) == ENOTDIR);
+	CHECK(Code([&] { c.Rename("file", "file/below"); }) == ENOTDIR);
+	CHECK(c.StatName("other").kind == uint8_t(EntryKind::FILE));
+	CHECK(Code([&] { c.Close(c.Open("file", create).handle, 0); }) == 0);
+	c.Remove("file");
+	c.Remove("other");
+}
+
+static void Sizes(Client &c) {
+	auto o = c.Open("sized", OpenOptions{true, false, false});
+	c.Lease(o.handle, 2);
+	c.Commit(o.handle, c.Pool().extent_size + 1);
+	uint64_t most = UINT64_MAX;
+	CHECK(Code([&] { c.Commit(o.handle, most); }) == EFBIG);
+	CHECK(Code([&] { c.Truncate(o.handle, most); }) == EFBIG);
+	CHECK(Code([&] { c.Close(o.handle, most); }) == EFBIG);
+	c.Close(o.handle, c.Pool().extent_size + 1);
+	auto again = c.Open("sized", {});
+	CHECK(again.extents.size() == 2);
+	c.Close(again.handle, again.size);
+	c.Remove("sized");
+}
+
+static void Truncated(Client &c) {
+	auto o = c.Open("full", OpenOptions{true, false, false});
+	uint64_t all = 0;
+	for (uint64_t n; (n = FreeExtents(c)) > 0; all += n) {
+		n = std::min<uint64_t>(n, MAX_LEASE);
+		c.Lease(o.handle, uint32_t(n));
+	}
+	c.Commit(o.handle, all * c.Pool().extent_size);
+	CHECK(Code([&] { c.Lease(o.handle, 1); }) == ENOSPC);
+	c.Truncate(o.handle, 0);
+	CHECK(Code([&] { c.Lease(o.handle, 1); }) == 0);
+	c.Close(o.handle, 0);
+	c.Remove("full");
+	CHECK(FreeExtents(c) == all);
+}
+
+static void FullTable(Client &c) {
+	auto held = c.Open("held", OpenOptions{true, false, false});
+	c.Lease(held.handle, 1);
+	c.Commit(held.handle, 1);
+	std::string longest(200, 'n');
+	int made = 0;
+	int code = 0;
+	while (made < 100000) {
+		code = Code([&] { Make(c, "many/" + longest + std::to_string(100000 + made)); });
+		if (code) {
+			break;
+		}
+		made++;
+	}
+	CHECK(code == ENOSPC);
+	// Then the longest name there is still room for, after which there is room for none
+	for (size_t n = 220; n > 0 && code; n--) {
+		code = Code([&] { Make(c, std::string(n, 'p')); });
+	}
+	auto first = "many/" + longest + "100000";
+	// The extents of a file are not among what the names have used up
+	auto free_before = FreeExtents(c);
+	CHECK(Code([&] { c.Lease(held.handle, uint32_t(std::min<uint64_t>(free_before, MAX_LEASE))); }) == 0);
+	CHECK(Code([&] { c.Commit(held.handle, 1); }) == 0);
+	CHECK(Code([&] { c.Mkdir("dir" + longest); }) == ENOSPC);
+	CHECK(c.StatName("dir" + longest).kind == 0);
+	CHECK(Code([&] { c.Rename(first, first + std::string(30, 'x')); }) == ENOSPC);
+	CHECK(c.StatName(first).kind == uint8_t(EntryKind::FILE));
+	CHECK(Code([&] { c.Rename(first, "short"); }) == 0);
+	c.Close(held.handle, 1);
+	free_before = FreeExtents(c);
+	CHECK(Code([&] { c.Remove("held"); }) == 0);
+	CHECK(FreeExtents(c) > free_before);
+	CHECK(Code([&] { c.Rmdir("many"); }) == 0);
+	CHECK(Code([&] { Make(c, "after"); }) == 0);
+}
+
+int main(int argc, char **argv) {
+	const char *dir = getenv("XNVME_USFS_SOCKET_DIR");
+	if (argc != 2 || !dir) {
+		fprintf(stderr, "usage: XNVME_USFS_SOCKET_DIR=DIR xnvme-test-usfs-requests POOL\n");
+		return 64;
+	}
+	auto socket = std::string(dir) + "/" + argv[1] + ".sock";
+	try {
+		Client c(socket, argv[1]);
+		PartOfARequest(c, socket);
+		Names(c);
+		Sizes(c);
+		Truncated(c);
+		FullTable(c);
+	} catch (Error &err) {
+		fprintf(stderr, "xnvme-test-usfs-requests: %s\n", err.what());
+		return 1;
+	}
+	if (failures) {
+		fprintf(stderr, "xnvme-test-usfs-requests: %d failures\n", failures);
+		return 1;
+	}
+	printf("xnvme-test-usfs-requests: ok\n");
+	return 0;
+}

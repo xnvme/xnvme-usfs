@@ -402,6 +402,20 @@ def test_index(cijoe, device, be_opts, cli_args):
 
 
 @xnvme_parametrize(labels=["pcie"], opts=["be"])
+def test_requests(cijoe, device, be_opts, cli_args):
+    """Requests the server fails leave the pool as it was, and a client that sends part of one delays no other"""
+
+    homi_id = _served(cijoe, be_opts)
+    env = _serve(cijoe, device, homi_id)
+
+    try:
+        err, _ = cijoe.run(f"{env} xnvme test usfs-requests {POOL}")
+        assert not err
+    finally:
+        _stop(cijoe)
+
+
+@xnvme_parametrize(labels=["pcie"], opts=["be"])
 def test_lease(cijoe, device, be_opts, cli_args):
     """A write that fails after the server leased some of its extents leaves a sparse file reading as zeros"""
 

@@ -189,6 +189,8 @@ Superblock Superblock::Decode(const uint8_t *block, const std::string &where) {
 // A table slot starts with this header; the CRC covers the header, its CRC field zeroed, and the payload.
 static const uint8_t TABLE_MAGIC[8] = {'X', 'N', 'V', 'M', 'E', 'M', 'A', 'P'};
 static constexpr size_t TABLE_HEADER = 64;
+//! The room a slot has besides that for the addresses of the pool's extents.
+static constexpr uint64_t TABLE_NAMES = 1ULL << 20;
 static constexpr size_t TOFF_CRC = 12;
 static constexpr size_t TOFF_UUID = 16;
 static constexpr size_t TOFF_GEN = 32;
@@ -1654,9 +1656,12 @@ std::unique_ptr<Pool> Pool::Format(const std::string &name, const std::vector<st
 
 	// A slot has room for the address of every extent of the pool, 8 bytes each, and 1 MiB for the names and sizes.
 	auto &sb = pool->superblock;
-	uint64_t total_extents = smallest / extent_size * members.size();
+	uint64_t total_extents = 0;
+	for (auto &m : pool->members) {
+		total_extents += m->Size() / extent_size;
+	}
 	sb.extent_size = extent_size;
-	sb.slot_size = AlignUp((1ULL << 20) + total_extents * 8, SUPERBLOCK_SIZE);
+	sb.slot_size = AlignUp(TABLE_NAMES + total_extents * 8, SUPERBLOCK_SIZE);
 	sb.data_offset = AlignUp(SUPERBLOCK_SIZE + 2 * sb.slot_size, DATA_ALIGN);
 	if (smallest < sb.data_offset + extent_size) {
 		Fail(EINVAL, "xnvme usfs: a member of %llu bytes holds no extent of %llu bytes after its metadata area",
@@ -1759,6 +1764,24 @@ std::unique_ptr<Pool> Pool::Open(const std::string &name, const std::vector<std:
 
 uint64_t Pool::ExtentsOn(size_t member) const {
 	return (members[member]->Size() - superblock.data_offset) / superblock.extent_size;
+}
+
+uint64_t Pool::EntryBytes(const std::string &name) {
+	// As EncodeTable writes one: the kind, the name after its length, the size, and the number of extents
+	return 1 + 4 + name.size() + 8 + 4;
+}
+
+uint64_t Pool::EntriesRoom() const {
+	uint64_t extents = 0;
+	for (size_t m = 0; m < members.size(); m++) {
+		extents += ExtentsOn(m) * sizeof(ExtentAddr);
+	}
+	uint64_t slot = superblock.slot_size;
+	return std::max(TABLE_NAMES, slot > extents ? slot - extents : 0) - TABLE_HEADER - sizeof(uint32_t);
+}
+
+uint64_t Pool::AddressesRoom() const {
+	return superblock.slot_size > TABLE_NAMES ? (superblock.slot_size - TABLE_NAMES) / sizeof(ExtentAddr) : 0;
 }
 
 std::vector<MemberInfo> Pool::Members() const {
