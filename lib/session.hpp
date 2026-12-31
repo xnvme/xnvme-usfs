@@ -107,6 +107,8 @@ public:
 	//! Flushes the members, then commits the size and extent map through the pool's server.
 	void Sync();
 	void Truncate(uint64_t new_size);
+	//! Has the file keep the blocks that its first 'nbytes' bytes need, whatever its size, until a truncate.
+	void Allocate(uint64_t nbytes);
 	uint64_t Size();
 	//! The name the file has now: Session::Rename changes it, on whichever thread renames.
 	std::string Name();
@@ -133,9 +135,11 @@ private:
 	void Modify();
 	//! What the server has for the file, with the size in this process; the next write gives the file a new version.
 	xnvme_usfs::Stat StatOpen();
-	//! Leases blocks up to 'end', and zeroes the part of the new blocks below 'size', which a truncate grew the file
-	//! to: a leased block holds what an earlier file wrote. Called under 'lock'.
+	//! Leases blocks up to 'end', and adds them. Called under 'lock'.
 	void LeaseTo(uint64_t end);
+	//! Adds blocks from the server at the end of the file, and zeroes the part of them below 'size', which a truncate
+	//! grew the file to: a leased block holds what an earlier file wrote. Called under 'lock'.
+	void Add(const std::vector<Range> &ranges);
 	//! Writes zeros over the bytes from 'from' to 'to' that lie in the file's blocks, and waits for the writes; the
 	//! whole blocks with Write Zeroes where the controller has it. Called under 'lock'.
 	void ZeroRange(uint64_t from, uint64_t to);
@@ -171,7 +175,7 @@ private:
 	std::string name;
 	uint64_t size;
 	Extents extents;
-	//! How many of the file's blocks hold zeros or data below 'size'; LeaseTo zeroes the others. Under 'lock'.
+	//! How many of the file's blocks hold zeros or data below 'size'; Add zeroes the others. Under 'lock'.
 	uint64_t zeroed;
 	//! Whether a sync has something to commit. The first one does, since what an earlier handle wrote and closed
 	//! without a sync is not committed. Under 'lock'.

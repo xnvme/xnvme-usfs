@@ -110,7 +110,7 @@ file fails with `EBUSY`.
 `--view DIR` mounts a read-only view of the pool at `DIR`, so that programs
 such as `ls` and `cp` can read the files of the pool.
 [The view](concepts/view.md) describes the view. With `--trace`, the server
-writes a line to standard error for each request `OPEN`, `CLOSE`, `LEASE`,
+writes a line to standard error for each request `OPEN`, `CLOSE`, `LEASE`, `ALLOCATE`,
 `COMMIT`, `TRUNCATE`, `REMOVE`, `RENAME` and `INDEX` that it handles, for
 each request that fails, and for each client that disconnects.
 

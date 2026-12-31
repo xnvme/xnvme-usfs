@@ -80,6 +80,11 @@ a truncate makes the file larger; those that the file did not use are then free
 again. A lease of blocks for a hole grants no more than it asks for, since the
 client would have to clear the rest.
 
+`xnvme_usfs_fallocate()` allocates space for a file whose size is known in
+advance. The server takes the blocks in the order above, without a grant or a
+reservation. Unlike reserved blocks, allocated blocks are not free, the table
+contains them, and the file keeps them when it is closed.
+
 The reservation and the grant are each at most a sixteenth of what is free.
 
 A file that is written alone to an empty pool therefore has one extent, and
@@ -109,7 +114,8 @@ of the set and submits the parts to the drives of the set;
 
 The server removes blocks from the end of a file when a truncate makes the file
 shorter, when the file's last handle closes while the file has blocks past its
-size, and when the file is removed and no handle is open on it. The table on the
-drive may still contain a removed block. The server keeps such a block allocated
-until it has written a table that does not contain the block. [Leases and
-commits](leases.md) describes when the server writes the table.
+size that `xnvme_usfs_fallocate()` did not allocate, and when the file is
+removed and no handle is open on it. The table on the drive may still contain a
+removed block. The server keeps such a block allocated until it has written a
+table that does not contain the block. [Leases and commits](leases.md)
+describes when the server writes the table.

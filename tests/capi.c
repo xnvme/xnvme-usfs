@@ -116,6 +116,21 @@ reads_zeros(struct xnvme_usfs_file *f, uint64_t offset, size_t n)
  * The version of the file 'name', or 0 where the call fails or there is no such file
  */
 static uint64_t
+free_blocks(struct xnvme_usfs_session *s)
+{
+	struct xnvme_usfs_member m[8];
+	uint64_t remaining = 0, n = 0;
+	uint32_t count = 0;
+
+	CHECK(xnvme_usfs_members(s, 0, m, 8, &count, &remaining) == 0 && remaining == 0);
+	for (uint32_t i = 0; i < count; i++) {
+		n += m[i].free_extents;
+	}
+
+	return n;
+}
+
+static uint64_t
 version_of(struct xnvme_usfs_session *s, const char *name)
 {
 	struct xnvme_usfs_stat st = {0};
@@ -493,6 +508,58 @@ main(int argc, char **argv)
 			CHECK(zeros);
 		}
 		xnvme_usfs_close(f);
+	}
+
+	// Space allocated for a file holds what an earlier file wrote there, which no read may return
+	{
+		struct xnvme_usfs_file *old = NULL, *g = NULL;
+		uint64_t before;
+		int zeros = 1;
+
+		CHECK(xnvme_usfs_open(s, "capi/old", &CREATE, &old) == 0);
+		for (int i = 0; old && i < 8; i++) {
+			CHECK(xnvme_usfs_pwrite(old, out, MIB, i * MIB) == MIB);
+		}
+		// Before the free blocks are counted, since the server then frees those that an earlier truncate removed
+		CHECK(old && xnvme_usfs_fallocate(old, UINT64_MAX / 4) == -ENOSPC);
+		CHECK(old && xnvme_usfs_size(old) == 8 * MIB);
+		xnvme_usfs_close(old);
+		CHECK(xnvme_usfs_remove(s, "capi/old") == 0);
+		before = free_blocks(s);
+
+		CHECK(xnvme_usfs_open(s, "capi/alloc", &CREATE, &g) == 0);
+		if (g) {
+			CHECK(xnvme_usfs_ftruncate(g, 2 * MIB) == 0);
+			CHECK(xnvme_usfs_fallocate(g, 8 * MIB) == 0);
+			CHECK(xnvme_usfs_size(g) == 2 * MIB);
+			CHECK(free_blocks(s) < before);
+			CHECK(xnvme_usfs_pread(g, in, MIB, MIB) == MIB);
+			for (int i = 0; i < MIB; i++) {
+				zeros &= in[i] == 0;
+			}
+			CHECK(zeros);
+			CHECK(xnvme_usfs_close(g) == 0);
+		}
+		uint64_t held = free_blocks(s);
+
+		CHECK(held < before);
+		g = NULL;
+		CHECK(xnvme_usfs_open(s, "capi/alloc", NULL, &g) == 0);
+		if (g) {
+			// Past the end, within the allocation
+			CHECK(xnvme_usfs_pwrite(g, "x", 1, 4 * MIB) == 1);
+			CHECK(free_blocks(s) == held);
+			memset(in, 0xff, MIB);
+			CHECK(xnvme_usfs_pread(g, in, MIB, 3 * MIB) == MIB);
+			for (int i = 0; i < MIB; i++) {
+				zeros &= in[i] == 0;
+			}
+			CHECK(zeros);
+			CHECK(xnvme_usfs_ftruncate(g, 0) == 0);
+			CHECK(xnvme_usfs_close(g) == 0);
+		}
+		CHECK(free_blocks(s) == before);
+		CHECK(xnvme_usfs_remove(s, "capi/alloc") == 0);
 	}
 
 	{

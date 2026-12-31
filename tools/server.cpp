@@ -45,6 +45,8 @@ Server::Server(std::unique_ptr<Pool> pool_p)
 		f->size = f->durable = e.size;
 		f->extents = e.extents;
 		f->stored = Blocks(e.extents);
+		// WriteTable writes blocks past the size only for a file that keeps them
+		f->allocated = f->stored > BlocksFor(e.size) ? f->stored : 0;
 		f->persistent = true;
 		f->version = NextVersion();
 		files[e.name] = f;
@@ -113,7 +115,7 @@ void Server::Unreserve(const ServedFile &file) {
 	}
 }
 
-std::vector<Range> Server::Allocate(const ServedFile &file, uint64_t count) {
+std::vector<Range> Server::Allocate(const ServedFile &file, uint64_t count, bool exact) {
 	if (count > FreeBlocks() && !pending_free.empty()) {
 		// The table on the drive still names these blocks, of files truncated since
 		WriteTable();
@@ -123,7 +125,7 @@ std::vector<Range> Server::Allocate(const ServedFile &file, uint64_t count) {
 		Fail(ENOSPC, "xnvme usfs: pool '%s' has %llu free blocks, %llu asked for", sb.pool_name.c_str(),
 		     (unsigned long long)free, (unsigned long long)count);
 	}
-	uint64_t share = (free - count) / 16;
+	uint64_t share = exact ? 0 : (free - count) / 16;
 	uint64_t grant = std::min(GRANT / sb.block_size, share);
 	if (Blocks(file.extents) < BlocksFor(file.size)) {
 		grant = 0;
@@ -166,6 +168,18 @@ std::vector<Range> Server::Allocate(const ServedFile &file, uint64_t count) {
 		count -= std::min(count, n);
 	}
 	return got;
+}
+
+void Server::Give(ServedFile &file, const std::vector<Range> &got, Writer &w) {
+	if (!got.empty() && Blocks(file.extents) < BlocksFor(file.size)) {
+		file.unsettled = std::min(file.unsettled, Blocks(file.extents));
+	}
+	w.U32(uint32_t(got.size()));
+	for (auto &range : got) {
+		Append(file.extents, range);
+		w.U64(range.first);
+		w.U64(range.count);
+	}
 }
 
 void Server::Release(Range range) {
@@ -225,6 +239,7 @@ void Server::Drop(ServedFile &file, uint64_t keep) {
 	auto named = Cut(file.extents, keep);
 	pending_free.insert(pending_free.end(), named.begin(), named.end());
 	file.stored = std::min(file.stored, keep);
+	file.allocated = std::min(file.allocated, keep);
 	file.indexed = std::min(file.indexed, keep);
 }
 
@@ -241,6 +256,7 @@ void Server::TruncateFile(ServedFile &file, uint64_t size) {
 	if (Blocks(file.extents) <= file.unsettled) {
 		file.unsettled = UINT64_MAX;
 	}
+	file.allocated = 0;
 	file.size = size;
 	file.durable = std::min(file.durable, size);
 	file.version = NextVersion();
@@ -319,7 +335,7 @@ void Server::WriteTable() {
 		Entry e;
 		e.name = f.name;
 		e.size = f.durable;
-		e.extents = f.Settled(BlocksFor(f.durable));
+		e.extents = f.Settled(std::max(BlocksFor(f.durable), f.allocated));
 		stored.emplace_back(kv.second, Blocks(e.extents));
 		t.entries.push_back(std::move(e));
 	}
@@ -367,9 +383,10 @@ void Server::CloseHandle(Conn &conn, uint64_t handle) {
 		file->version = NextVersion();
 		file->modified = false;
 	}
-	// The close of the last handle releases the blocks leased past the file's size, and all blocks of a removed file.
-	// An owner that exited without a commit or a close may not have zeroed all it leased.
-	Drop(*file, file->linked ? std::min(BlocksFor(file->size), file->unsettled) : 0);
+	// The close of the last handle releases the blocks leased past the file's size, but for those an ALLOCATE gave it,
+	// and all blocks of a removed file. An owner that exited without a commit or a close may not have zeroed all it
+	// leased.
+	Drop(*file, file->linked ? std::min(std::max(BlocksFor(file->size), file->allocated), file->unsettled) : 0);
 	file->unsettled = UINT64_MAX;
 	Unreserve(*file);
 }
@@ -552,17 +569,20 @@ void Server::Dispatch(int fd, Conn &conn, Reader &r, Writer &w) {
 		}
 		// A leased block still holds the data of the file that had it before. The client zeroes the parts of it that
 		// become part of the file without being written, see File::LeaseTo and File::ZeroRange.
-		auto got = Allocate(*file, count);
-		if (Blocks(file->extents) < BlocksFor(file->size)) {
-			file->unsettled = std::min(file->unsettled, Blocks(file->extents));
-		}
-		w.U32(uint32_t(got.size()));
-		for (auto &range : got) {
-			Append(file->extents, range);
-			w.U64(range.first);
-			w.U64(range.count);
-		}
+		Give(*file, Allocate(*file, count, false), w);
 		note = Format("lease '%s' %llu -> blocks %llu extents %zu", file->name.c_str(), (unsigned long long)count,
+		              (unsigned long long)Blocks(file->extents), file->extents.size());
+		return;
+	}
+	case Op::ALLOCATE: {
+		auto file = HandleOf(conn, r.U64());
+		auto size = r.U64();
+		CheckSize(size);
+		auto want = BlocksFor(size);
+		auto have = Blocks(file->extents);
+		Give(*file, want > have ? Allocate(*file, want - have, true) : std::vector<Range>(), w);
+		file->allocated = std::max(file->allocated, want);
+		note = Format("allocate '%s' %llu -> blocks %llu extents %zu", file->name.c_str(), (unsigned long long)size,
 		              (unsigned long long)Blocks(file->extents), file->extents.size());
 		return;
 	}

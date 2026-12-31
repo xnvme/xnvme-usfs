@@ -934,6 +934,21 @@ class file {
 	ftruncate(uint64_t size);
 
 	/**
+	 * Allocates the space that the first 'nbytes' bytes of the file need, in as few extents as
+	 * the pool's free space permits, and leaves the size of the file as it is
+	 *
+	 * The file keeps the space when it is closed, and after a restart of the server when an
+	 * xnvme_usfs_fsync() of the file followed. An xnvme_usfs_ftruncate() to any size, and an
+	 * open with 'truncate', free the space past the file's size.
+	 *
+	 * @param nbytes The number of bytes from the start of the file
+	 * @throws std::system_error xnvme_usfs_fallocate() returns: 0 on success, a negative errno
+	 * on failure: -ENOSPC, with nothing allocated, when the pool has too little free space
+	 */
+	void
+	fallocate(uint64_t nbytes);
+
+	/**
 	 * Starts a read ('write' 0) or a write; a read's buffer must stay valid until the request
 	 * is done
 	 *
@@ -1245,6 +1260,15 @@ file::ftruncate(uint64_t size)
 	auto ret = ::xnvme_usfs_ftruncate(ptr_.get(), size);
 	if (ret < 0) {
 		throw detail::failure(static_cast<int>(-ret), "xnvme_usfs_ftruncate");
+	}
+}
+
+inline void
+file::fallocate(uint64_t nbytes)
+{
+	auto ret = ::xnvme_usfs_fallocate(ptr_.get(), nbytes);
+	if (ret < 0) {
+		throw detail::failure(static_cast<int>(-ret), "xnvme_usfs_fallocate");
 	}
 }
 

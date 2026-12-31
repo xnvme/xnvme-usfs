@@ -16,7 +16,7 @@
 
 namespace xnvme_usfs {
 
-constexpr uint32_t PROTOCOL_VERSION = 4;
+constexpr uint32_t PROTOCOL_VERSION = 5;
 //! A response can have the extents of all files, 24 bytes each and at most one a block.
 constexpr uint32_t MAX_FRAME = 1U << 30;
 constexpr uint32_t MAX_REQUEST = 1U << 16;
@@ -45,6 +45,8 @@ enum class Op : uint8_t {
 	RELEASE,
 	//! Sent before a write, which the server does not see otherwise: gives the file a new version.
 	MODIFY,
+	//! Gives the file the blocks that a size needs, to keep until a truncate, also when the file is closed.
+	ALLOCATE,
 };
 
 //! How an OPEN request opens a file. The request carries the options as bits, from Encode().
@@ -172,6 +174,8 @@ public:
 	//! Leases 'count' blocks to the end of the file, or more where the server expects the file to grow, and returns where
 	//! they are in the pool.
 	std::vector<Range> Lease(uint64_t handle, uint64_t count);
+	//! Has the file keep the blocks that 'size' bytes need, and returns the ranges it did not have yet.
+	std::vector<Range> Allocate(uint64_t handle, uint64_t size);
 	void Commit(uint64_t handle, uint64_t size);
 	void Truncate(uint64_t handle, uint64_t size);
 	void Modify(uint64_t handle);

@@ -46,6 +46,12 @@ without being written. The blocks belong to
 the file until a truncate, a close or a removal removes them. A lease does not
 expire.
 
+`xnvme_usfs_fallocate()` sends the request `ALLOCATE` with a number of bytes. The
+server gives the file the blocks that it lacks for that many bytes, and no more,
+or fails with `ENOSPC`. A close does not remove these blocks; a truncate to any
+size and a removal do. The client clears those that lie below the size of the
+file, as for a `LEASE`.
+
 Blocks leased below the size of the file, into a hole, are unsettled until the
 client's next commit, or the close of its last handle on the file, because the
 client may exit before it has cleared them. The table, the index and the view
@@ -119,8 +125,9 @@ commit, or when it is renamed.
 The table holds the pool's namespace and the files' maps as of one commit. The
 table contains every directory made with `MKDIR`, and every file in the table
 with its durable size and the extents of the blocks that this size needs,
-without the unsettled ones. Blocks leased past the durable size are not in the
-table, so they are free after a crash.
+without the unsettled ones. The extents also have the blocks past that size that
+an `ALLOCATE` gave the file. Other blocks leased past the durable size are not in
+the table, so they are free after a crash.
 The server writes the whole table at every change that it commits. The server
 writes the table of generation `g` to table slot `g % 2` of member 0, flushes
 member 0, and only then records `g` as the generation written. The other slot
@@ -156,10 +163,10 @@ its memory and the table on the drive then differ in what is committed.
 
 The following requests write the table: a `COMMIT` of a file that has a name,
 an `MKDIR` of a name not made with `MKDIR` before, an `RMDIR`, a `REMOVE` of a
-file in the table, and a `RENAME` to another name. A `LEASE` writes the table
-when too few blocks are free and the table still names blocks that a truncate
-has removed. `TRUNCATE` and `CLOSE` do not write the table, and the server does
-not write the table when it stops.
+file in the table, and a `RENAME` to another name. A `LEASE` or an `ALLOCATE`
+writes the table when too few blocks are free and the table still names blocks
+that a truncate has removed. `TRUNCATE` and `CLOSE` do not write the table, and
+the server does not write the table when it stops.
 
 ## Truncate
 
@@ -190,6 +197,7 @@ When a process closes its last handle on a file, `libxnvme-usfs` writes the
 appends that the file buffers in memory and sends `CLOSE` with the file's
 size. The server stores the size. When the connection has no handle left on
 the file, the server removes the blocks past that size from the file,
+except those that an `ALLOCATE` gave it,
 and the file has no owner. A close does not commit: the durable size and the
 table remain as the last commit left them.
 
