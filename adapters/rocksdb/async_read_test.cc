@@ -6,12 +6,16 @@
 // prefetch buffer starts its reads. The file system must call back with what it kept of the request. Takes the file
 // system by TEST_FS_URI, as RocksDB's own tests do. Checks also that a directory that holds a file is not deleted, and
 // that a file's modification time, which the pool does not keep, is reported as now; and that after the connection to
-// the server closed, the file system fails while a LOCK file is held and works again once it is released.
+// the server closed, the file system fails while a LOCK file is held and works again once it is released. Checks also
+// that RocksDB's preallocation of a file reaches the pool.
 
 #include "rocksdb/convenience.h"
 #include "rocksdb/env.h"
 #include "rocksdb/file_system.h"
 
+#include "xnvme_usfs.hpp"
+
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -78,6 +82,64 @@ static void Disconnect() {
 static int Fail(const char *what) {
 	fprintf(stderr, "async_read_test: %s\n", what);
 	return 1;
+}
+
+static uint64_t FreeBytes(::xnvme::fs::Session &session) {
+	auto info = session.Info();
+	uint64_t n = 0;
+	for (auto &m : info.members) {
+		n += m.free_extents * info.pool.extent_size;
+	}
+	return n;
+}
+
+//! RocksDB's preallocation takes the space before the bytes are written, unless allow_fallocate is off, and the close
+//! gives back what was not written.
+static const char *Preallocate(FileSystem &fs, const std::string &name) {
+	static constexpr uint64_t BLOCK = 256 << 20;
+	auto dir = getenv("XNVME_USFS_SOCKET_DIR");
+	auto homi = getenv("XNVME_USFS_HOMI_ID");
+	::xnvme::fs::Session session("ci", dir && *dir ? dir : "/run/xnvme-usfs", "",
+	                             homi && *homi ? uint32_t(strtoul(homi, nullptr, 10)) : 0);
+	std::string bytes(SIZE, 'p');
+	for (bool allow : {true, false}) {
+		FileOptions options;
+		options.allow_fallocate = allow;
+		auto before = FreeBytes(session);
+		std::unique_ptr<FSWritableFile> w;
+		if (!fs.NewWritableFile(name, options, &w, nullptr).ok()) {
+			return "could not open a file to preallocate";
+		}
+		w->SetPreallocationBlockSize(BLOCK);
+		w->PrepareWrite(0, SIZE, IOOptions(), nullptr);
+		auto taken = before - FreeBytes(session);
+		if (allow ? taken != BLOCK : taken != 0) {
+			return "a file has other space than RocksDB preallocated";
+		}
+		if (!w->Append(bytes, IOOptions(), nullptr).ok() || !w->Sync(IOOptions(), nullptr).ok() ||
+		    !w->Close(IOOptions(), nullptr).ok() || !fs.DeleteFile(name, IOOptions(), nullptr).ok()) {
+			return "could not write a preallocated file";
+		}
+		// The removal wrote the table, so no block waits for that
+		if (FreeBytes(session) != before) {
+			return "a removed file kept preallocated space";
+		}
+	}
+	std::unique_ptr<FSWritableFile> w;
+	auto before = FreeBytes(session);
+	if (!fs.NewWritableFile(name, FileOptions(), &w, nullptr).ok()) {
+		return "could not open a file to preallocate";
+	}
+	w->SetPreallocationBlockSize(BLOCK);
+	w->PrepareWrite(0, SIZE, IOOptions(), nullptr);
+	if (!w->Append(bytes, IOOptions(), nullptr).ok() || !w->Close(IOOptions(), nullptr).ok()) {
+		return "could not write a preallocated file";
+	}
+	if (before - FreeBytes(session) > std::max<uint64_t>(SIZE, session.Info().pool.extent_size)) {
+		return "a closed file kept preallocated space";
+	}
+	fs.DeleteFile(name, IOOptions(), nullptr);
+	return nullptr;
 }
 
 int main() {
@@ -149,6 +211,9 @@ int main() {
 		return Fail("a directory that holds a file was deleted");
 	}
 	fs->DeleteFile(name, IOOptions(), nullptr);
+	if (auto what = Preallocate(*fs, name)) {
+		return Fail(what);
+	}
 	if (!fs->DeleteDir(dir, IOOptions(), nullptr).ok()) {
 		return Fail("an empty directory was not deleted");
 	}
