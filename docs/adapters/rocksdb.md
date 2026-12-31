@@ -114,6 +114,15 @@ in memory after RocksDB's `Flush()`, until `Sync()` or the file's close. A
 directory's `Fsync()` does nothing, since a commit, a rename and a removal
 each write the pool's table before they return.
 
+RocksDB allocates space for its write-ahead logs, its manifests and the output of
+compactions before it writes them, in steps of a size that it derives from its
+options. `WritableFile::Allocate()` passes these requests to
+`xnvme_usfs_fallocate()`, unless the option `allow_fallocate` is off. The file
+size that RocksDB allocates for a compaction's output is 10% larger than the
+target size, so `Close()` truncates the file to its size to free the rest.
+RocksDB does not allocate space for the table files that it writes from
+memtables; for those the server reserves space as for any file that grows.
+
 ## The LOCK file
 
 RocksDB locks a database with its `LOCK` file. The server allows one process

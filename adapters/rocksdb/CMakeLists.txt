@@ -18,4 +18,7 @@ set(xnvme_usfs_LIBS ${XNVME_USFS_LINK_LIBRARIES} PARENT_SCOPE)
 # Built only when named, by make rocksdb: the static library carries the plugin
 add_executable(xnvme_usfs_async_read_test EXCLUDE_FROM_ALL "${XNVME_USFS_PLUGIN_DIR}/async_read_test.cc")
 target_link_libraries(xnvme_usfs_async_read_test rocksdb)
+target_include_directories(xnvme_usfs_async_read_test PRIVATE "${XNVME_USFS_ADAPTERS_DIR}/include"
+	${XNVME_USFS_INCLUDE_DIRS})
+target_link_libraries(xnvme_usfs_async_read_test ${XNVME_USFS_LINK_LIBRARIES})
 set_target_properties(xnvme_usfs_async_read_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")

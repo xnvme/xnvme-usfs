@@ -213,7 +213,8 @@ private:
 
 class WritableFile : public FSWritableFile {
 public:
-	explicit WritableFile(std::shared_ptr<::xnvme::fs::File> file_p) : file(std::move(file_p)) {
+	WritableFile(std::shared_ptr<::xnvme::fs::File> file_p, const FileOptions &options)
+	    : file(std::move(file_p)), allow_fallocate(options.allow_fallocate) {
 		size = this->file->Size();
 	}
 	using FSWritableFile::Append;
@@ -236,6 +237,7 @@ public:
 		return Guard([&]() {
 			file->Truncate(new_size);
 			size = new_size;
+			allocated = 0;
 			return IOStatus::OK();
 		});
 	}
@@ -249,12 +251,27 @@ public:
 			return IOStatus::OK();
 		});
 	}
+	// RocksDB calls this before an append that crosses its preallocation block size, and writes also when this fails
+	IOStatus Allocate(uint64_t offset, uint64_t len, const IOOptions &, IODebugContext *) override {
+		if (!allow_fallocate) {
+			return IOStatus::OK();
+		}
+		return Guard([&]() {
+			file->Allocate(offset + len);
+			allocated = std::max(allocated, offset + len);
+			return IOStatus::OK();
+		});
+	}
 	IOStatus Close(const IOOptions &, IODebugContext *) override {
 		auto closing = std::move(file);
 		if (!closing) {
 			return IOStatus::OK();
 		}
 		return Guard([&]() {
+			// The file keeps what was allocated otherwise, and RocksDB does not write to it again
+			if (allocated > size) {
+				closing->Truncate(size);
+			}
 			closing->Close();
 			return IOStatus::OK();
 		});
@@ -269,6 +286,8 @@ public:
 private:
 	std::shared_ptr<::xnvme::fs::File> file;
 	uint64_t size;
+	uint64_t allocated = 0;
+	bool allow_fallocate;
 };
 
 //! A file's commit, a rename and a removal each reach the drive before they return, so a directory has nothing of
@@ -343,17 +362,17 @@ public:
 			return IOStatus::OK();
 		});
 	}
-	IOStatus NewWritableFile(const std::string &fname, const FileOptions &, std::unique_ptr<FSWritableFile> *result,
-	                         IODebugContext *) override {
+	IOStatus NewWritableFile(const std::string &fname, const FileOptions &options,
+	                         std::unique_ptr<FSWritableFile> *result, IODebugContext *) override {
 		return Guard([&]() {
-			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Creating(true))));
+			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Creating(true)), options));
 			return IOStatus::OK();
 		});
 	}
-	IOStatus ReopenWritableFile(const std::string &fname, const FileOptions &, std::unique_ptr<FSWritableFile> *result,
-	                            IODebugContext *) override {
+	IOStatus ReopenWritableFile(const std::string &fname, const FileOptions &options,
+	                            std::unique_ptr<FSWritableFile> *result, IODebugContext *) override {
 		return Guard([&]() {
-			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Creating(false))));
+			result->reset(new WritableFile(Session()->Open(xnvme_usfs_rocksdb::Name(fname), Creating(false)), options));
 			return IOStatus::OK();
 		});
 	}

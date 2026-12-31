@@ -264,6 +264,11 @@ back while the file is open, since the client may be writing to it, and an engin
 may keep a file open for as long as it runs. A file that is opened and closed
 without a write gets neither.
 
+A reservation is a guess and lasts no longer than the file is open. A program
+that knows the size of a file calls `xnvme_usfs_fallocate()`, which allocates
+exactly that, in the smallest free area that holds it. RocksDB does this for its
+logs and for the output of compactions.
+
 The table is large where the free space is fragmented and files consist of many
 short extents. The worst case, an extent for each block, is 92 MB for 1 TB of
 data, all of which a sync writes. xnvme usfs does not defragment.
