@@ -157,6 +157,13 @@ int xnvme_usfs_ftruncate(struct xnvme_usfs_file *f, uint64_t size) {
 	});
 }
 
+int xnvme_usfs_fallocate(struct xnvme_usfs_file *f, uint64_t nbytes) {
+	return Guard([&]() -> int {
+		f->file->Allocate(nbytes);
+		return 0;
+	});
+}
+
 int xnvme_usfs_stat(struct xnvme_usfs_session *s, const char *name, struct xnvme_usfs_stat *st) {
 	return Guard([&]() -> int {
 		Given(name, "xnvme_usfs_stat", "name");

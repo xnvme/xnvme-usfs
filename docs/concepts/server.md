@@ -43,7 +43,7 @@ releases its locks. The server does not write the table when it stops, because
 it wrote every committed change at the time of the commit.
 
 With `--trace`, the server writes a line to its standard error for every
-`OPEN`, `CLOSE`, `LEASE`, `COMMIT`, `TRUNCATE`, `REMOVE`, `RENAME` and `INDEX`
+`OPEN`, `CLOSE`, `LEASE`, `ALLOCATE`, `COMMIT`, `TRUNCATE`, `REMOVE`, `RENAME` and `INDEX`
 it handles, for every request that fails, and for every connection that ends.
 
 ## Connections
@@ -83,7 +83,7 @@ The first request on a connection must be `HELLO`; any other request before
 
 | Code | Operation | Arguments | Results |
 |--|--|--|--|
-| 1 | `HELLO` | protocol version (32 bits, 4), pool name | block size, data offset, members (a 32-bit count, then name and number of blocks each), the bytes of the cache's pages (0 for none) |
+| 1 | `HELLO` | protocol version (32 bits, 5), pool name | block size, data offset, members (a 32-bit count, then name and number of blocks each), the bytes of the cache's pages (0 for none) |
 | 2 | `OPEN` | name, flags (32 bits: 1 create, 2 truncate, 4 exclusive) | handle, size, extents, modified (8 bits: 1 when the request created or truncated the file) |
 | 3 | `CLOSE` | handle, size | none |
 | 4 | `LEASE` | handle, number of blocks (1 or more) | the new ranges, which may have more blocks than asked for (a 32-bit count, then first physical block and number of blocks each) |
@@ -100,6 +100,7 @@ The first request on a connection must be `HELLO`; any other request before
 | 15 | `WATCH` | lease | the version that made the index stale |
 | 16 | `RELEASE` | lease | none |
 | 17 | `MODIFY` | handle | none |
+| 18 | `ALLOCATE` | handle, number of bytes from the start of the file | the new ranges, as for `LEASE`; none when the file has the blocks already |
 
 Fields without a stated width are 64 bits. Handles, sizes and offsets are
 64-bit integers. [Extents and striping](extents.md) describes blocks.
@@ -123,7 +124,7 @@ requests.
 the files never committed. The generation is the generation of the last table
 written.
 
-[Leases and commits](leases.md) describes what `OPEN`, `LEASE`, `COMMIT`,
+[Leases and commits](leases.md) describes what `OPEN`, `LEASE`, `ALLOCATE`, `COMMIT`,
 `TRUNCATE`, `CLOSE`, `MODIFY`, `REMOVE`, `RENAME`, `MKDIR`, `RMDIR` and the read leases
 `INDEX`, `WATCH` and `RELEASE` do, and the errors they fail with.
 

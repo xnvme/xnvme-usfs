@@ -42,6 +42,8 @@ struct ServedFile {
 	Extents Settled(uint64_t blocks) const {
 		return Clip(extents, std::min(unsettled, blocks));
 	}
+	//! How many blocks the file keeps whatever its size, from an ALLOCATE; 0 without one, and after a truncate.
+	uint64_t allocated = 0;
 	//! WriteTable writes the file's entry only when set. A commit or a rename sets it; FinishUnlink clears it.
 	bool persistent = false;
 	//! False once the file is removed from 'files'. The ServedFile exists until the last handle on it is closed.
@@ -64,8 +66,9 @@ public:
 	explicit Server(std::unique_ptr<Pool> pool);
 	~Server();
 
-	//! When set, Handle prints a line to stderr for each OPEN, CLOSE, LEASE, COMMIT, TRUNCATE, REMOVE, RENAME and
-	//! INDEX request and for each request that fails with an Error, and Disconnect prints one for each connection.
+	//! When set, Handle prints a line to stderr for each OPEN, CLOSE, LEASE, ALLOCATE, COMMIT, TRUNCATE, REMOVE,
+	//! RENAME and INDEX request and for each request that fails with an Error, and Disconnect prints one for each
+	//! connection.
 	bool trace = false;
 
 	//! Handles one request from connection `fd` and returns the response body, or an empty body for a WATCH that is
@@ -109,7 +112,10 @@ private:
 	//! has fewer than 'count' free. Unless the file has a hole, which the client would have to zero, it gets up to
 	//! GRANT bytes more. Up to RESERVATION bytes after those are then reserved for it. Both are at most a sixteenth of
 	//! what is free. Where only reserved blocks are left, all reservations end.
-	std::vector<Range> Allocate(const ServedFile &file, uint64_t count);
+	//! With 'exact', for a file whose size is known, takes no more than 'count' and reserves nothing.
+	std::vector<Range> Allocate(const ServedFile &file, uint64_t count, bool exact);
+	//! Adds 'got' to the file's extents, and to the response.
+	void Give(ServedFile &file, const std::vector<Range> &got, Writer &w);
 	//! Ends the file's reservation. The last close does, and a truncate that removes blocks.
 	void Unreserve(const ServedFile &file);
 	//! Frees blocks, or holds them while a read lease older than their release may still name them.

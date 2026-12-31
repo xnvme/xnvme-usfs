@@ -532,6 +532,30 @@ discards the bytes past `size`, and the server frees the blocks past `size`.
 When `size` is larger, the bytes between the old size and `size` read as
 zeros. The new size is durable after the next `xnvme_usfs_fsync()`.
 
+### xnvme_usfs_fallocate()
+
+```c
+int xnvme_usfs_fallocate(struct xnvme_usfs_file *f, uint64_t nbytes);
+```
+
+Allocates the blocks that the first `nbytes` bytes of the file need, and leaves
+the size of the file as it is. A program that knows how large a file becomes
+calls `xnvme_usfs_fallocate()` before it writes the file. The server then
+allocates all of the space at once, in one extent when a free area is large
+enough, and the later writes send no `LEASE`.
+
+The call fails with `-ENOSPC` and allocates nothing when the pool has too few
+free blocks. The call fails with `-EFBIG` when `nbytes` is larger than
+2^63 - 1.
+
+The file keeps the blocks when it is closed. The next `xnvme_usfs_fsync()` of
+the file writes them to the pool's table, and they are still allocated after a
+restart of the server. `xnvme_usfs_ftruncate()` to any size and an
+`xnvme_usfs_open()` with `truncate` free the blocks past the size of the file,
+so a program that wants a larger size as well calls `xnvme_usfs_ftruncate()`
+first. Blocks allocated below the size of the file, in a hole, are cleared
+before the call returns.
+
 ## Asynchronous requests
 
 A program allocates a request once with `xnvme_usfs_req_new()` and can submit

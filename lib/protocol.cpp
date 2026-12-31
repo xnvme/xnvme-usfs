@@ -273,12 +273,7 @@ void Client::Close(uint64_t handle, uint64_t size) {
 	Call(w.buf);
 }
 
-std::vector<Range> Client::Lease(uint64_t handle, uint64_t count) {
-	XNVME_USFS_TRACE("lease", "", handle, count);
-	auto w = Request(Op::LEASE);
-	w.U64(handle);
-	w.U64(count);
-	auto body = Call(w.buf);
+static std::vector<Range> GetRanges(const std::vector<uint8_t> &body) {
 	Reader r(body.data(), body.size());
 	std::vector<Range> ranges(r.U32());
 	for (auto &range : ranges) {
@@ -286,6 +281,22 @@ std::vector<Range> Client::Lease(uint64_t handle, uint64_t count) {
 		range.count = r.U64();
 	}
 	return ranges;
+}
+
+std::vector<Range> Client::Lease(uint64_t handle, uint64_t count) {
+	XNVME_USFS_TRACE("lease", "", handle, count);
+	auto w = Request(Op::LEASE);
+	w.U64(handle);
+	w.U64(count);
+	return GetRanges(Call(w.buf));
+}
+
+std::vector<Range> Client::Allocate(uint64_t handle, uint64_t size) {
+	XNVME_USFS_TRACE("allocate", "", handle, size);
+	auto w = Request(Op::ALLOCATE);
+	w.U64(handle);
+	w.U64(size);
+	return GetRanges(Call(w.buf));
 }
 
 void Client::Commit(uint64_t handle, uint64_t size) {

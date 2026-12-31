@@ -383,10 +383,12 @@ Stat File::StatOpen() {
 void File::LeaseTo(uint64_t end) {
 	uint64_t need = (end + session->block_size - 1) / session->block_size;
 	uint64_t have = Blocks(extents);
-	if (need > have) {
-		for (auto &range : session->client.Lease(handle, need - have)) {
-			Append(extents, range);
-		}
+	Add(need > have ? session->client.Lease(handle, need - have) : std::vector<Range>());
+}
+
+void File::Add(const std::vector<Range> &ranges) {
+	for (auto &range : ranges) {
+		Append(extents, range);
 	}
 	if (Blocks(extents) > zeroed) {
 		uint64_t kept = zeroed * session->block_size;
@@ -670,6 +672,13 @@ void File::Sync() {
 	session->SyncMembers();
 	session->client.Commit(handle, size);
 	dirty = more;
+}
+
+void File::Allocate(uint64_t nbytes) {
+	XNVME_USFS_TRACE("allocate", Name(), nbytes);
+	std::lock_guard<std::mutex> guard(lock);
+	Add(session->client.Allocate(handle, nbytes));
+	dirty = true;
 }
 
 void File::Truncate(uint64_t new_size) {

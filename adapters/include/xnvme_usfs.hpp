@@ -202,6 +202,10 @@ public:
 	void Truncate(uint64_t size) {
 		session->Checked([&]() { file.ftruncate(size); });
 	}
+	//! Allocates the space of the file's first 'nbytes' bytes, which the file keeps until a Truncate.
+	void Allocate(uint64_t nbytes) {
+		session->Checked([&]() { file.fallocate(nbytes); });
+	}
 	uint64_t Size() {
 		return session->Checked([&]() -> uint64_t { return file.size(); });
 	}

@@ -253,6 +253,25 @@ int
 xnvme_usfs_ftruncate(struct xnvme_usfs_file *f, uint64_t size);
 
 /**
+ * Allocates the space that the first 'nbytes' bytes of the file need, in as few extents as the
+ * pool's free space permits, and leaves the size of the file as it is
+ *
+ * The file keeps the space when it is closed, and after a restart of the server when an
+ * xnvme_usfs_fsync() of the file followed. An xnvme_usfs_ftruncate() to any size, and an open with
+ * 'truncate', free the space past the file's size.
+ *
+ * @param f The file
+ * @param nbytes The number of bytes from the start of the file
+ *
+ * @return 0 on success, a negative errno on failure: -ENOSPC, with nothing allocated, when the pool
+ * has too little free space
+ *
+ * @errno
+ */
+int
+xnvme_usfs_fallocate(struct xnvme_usfs_file *f, uint64_t nbytes);
+
+/**
  * Fills 'st' for 'name'; 0 also where there is no such name, with st->kind 0
  *
  * @param s The session

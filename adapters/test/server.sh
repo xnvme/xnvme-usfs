@@ -94,6 +94,14 @@ stop
 "$XNVME" usfs info --pool ci $access >"$work/info"
 awk -F '\t' '$1 == "file" && $2 == "spare" { n = $5 } END { exit n != 2 }' "$work/info" ||
 	fail "the table has blocks past a file's committed size: $(cat "$work/info")"
+# An allocation stays when the next server's client opens and closes the file, and the table is written again
+serve
+"$XNVME" usfs cp ci out keeps "$work/keeps"
+"$XNVME" usfs cp ci in "$work/keeps" other
+crash
+"$XNVME" usfs info --pool ci $access >"$work/info"
+awk -F '\t' '$1 == "file" && $2 == "keeps" { n = $5 } END { exit n != 20 }' "$work/info" ||
+	fail "the table lost an allocation: $(cat "$work/info")"
 
 format 1M
 serve

@@ -12,6 +12,7 @@
 		xnvme_usfs_pwrite;
 		xnvme_usfs_fsync;
 		xnvme_usfs_ftruncate;
+		xnvme_usfs_fallocate;
 		xnvme_usfs_stat;
 		xnvme_usfs_list;
 		xnvme_usfs_mkdir;

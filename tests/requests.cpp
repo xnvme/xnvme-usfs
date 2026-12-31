@@ -238,6 +238,38 @@ static void Reserved(Client &c) {
 	CHECK(FreeBlocks(c) == before);
 }
 
+//! An allocation takes what it asks for and no more, and stays when the file is closed, until a truncate.
+static void Allocated(Client &c) {
+	auto before = FreeBlocks(c);
+	auto es = c.Pool().block_size;
+	auto o = c.Open("allocates", OpenOptions{true, false, false});
+	auto next = c.Open("next", OpenOptions{true, false, false});
+	auto got = c.Allocate(o.handle, 8 * es + 1);
+	auto after = c.Allocate(next.handle, 4 * es);
+	CHECK(got.size() == 1 && got[0].count == 9);
+	CHECK(after.size() == 1 && after[0].count == 4 && after[0].first == got[0].first + 9);
+	CHECK(FreeBlocks(c) == before - 13);
+	CHECK(c.Allocate(o.handle, es).empty());
+	CHECK(Code([&] { c.Allocate(next.handle, (before + 1) * es); }) == ENOSPC);
+	CHECK(Code([&] { c.Allocate(next.handle, UINT64_MAX); }) == EFBIG);
+	CHECK(FreeBlocks(c) == before - 13);
+	c.Close(o.handle, es);
+	auto index = c.MakeIndex();
+	for (auto &f : index.files) {
+		CHECK(f.name != "allocates" || Blocks(f.extents) == 1);
+	}
+	c.Release(index.lease);
+	o = c.Open("allocates", {});
+	CHECK(o.size == es && Blocks(o.extents) == 9);
+	c.Truncate(o.handle, es);
+	c.Close(o.handle, es);
+	CHECK(FreeBlocks(c) == before - 5);
+	c.Close(next.handle, 0);
+	c.Remove("allocates");
+	c.Remove("next");
+	CHECK(FreeBlocks(c) == before);
+}
+
 static void Truncated(Client &c) {
 	auto o = c.Open("full", OpenOptions{true, false, false});
 	uint64_t all = FreeBlocks(c);
@@ -287,6 +319,14 @@ static void FullTable(Client &c) {
 	CHECK(FreeBlocks(c) > free_before);
 	CHECK(Code([&] { c.Rmdir("many"); }) == 0);
 	CHECK(Code([&] { Make(c, "after"); }) == 0);
+}
+
+//! Leaves a file of one byte with an allocation of 20 blocks in the table, for the caller to look for.
+static void Keeps(Client &c) {
+	auto o = c.Open("keeps", OpenOptions{true, false, false});
+	c.Allocate(o.handle, 20 * c.Pool().block_size);
+	c.Commit(o.handle, 1);
+	c.Close(o.handle, 1);
 }
 
 //! Leaves a file that has more blocks than its committed size needs, for the caller to look for in the table: the
@@ -340,6 +380,8 @@ int main(int argc, char **argv) {
 		Reserved(c);
 		Truncated(c);
 		FullTable(c);
+		Allocated(c);
+		Keeps(c);
 		Spare(c);
 	} catch (Error &err) {
 		fprintf(stderr, "xnvme-test-usfs-requests: %s\n", err.what());
