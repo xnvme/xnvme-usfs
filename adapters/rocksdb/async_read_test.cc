@@ -88,7 +88,7 @@ static uint64_t FreeBytes(::xnvme::fs::Session &session) {
 	auto info = session.Info();
 	uint64_t n = 0;
 	for (auto &m : info.members) {
-		n += m.free_extents * info.pool.extent_size;
+		n += m.free_blocks * info.pool.block_size;
 	}
 	return n;
 }
@@ -135,7 +135,7 @@ static const char *Preallocate(FileSystem &fs, const std::string &name) {
 	if (!w->Append(bytes, IOOptions(), nullptr).ok() || !w->Close(IOOptions(), nullptr).ok()) {
 		return "could not write a preallocated file";
 	}
-	if (before - FreeBytes(session) > std::max<uint64_t>(SIZE, session.Info().pool.extent_size)) {
+	if (before - FreeBytes(session) > std::max<uint64_t>(SIZE, session.Info().pool.block_size)) {
 		return "a closed file kept preallocated space";
 	}
 	fs.DeleteFile(name, IOOptions(), nullptr);

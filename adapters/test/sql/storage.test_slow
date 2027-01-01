@@ -24,7 +24,7 @@ CHECKPOINT s;
 
 # Extents are spread over the members, so a table this size leaves data on every one of them.
 query I
-SELECT bool_and(free_extents < extents) FROM xnvme_usfs_pool_info('ci');
+SELECT bool_and(free_blocks < blocks) FROM xnvme_usfs_pool_info('ci');
 ----
 true
 

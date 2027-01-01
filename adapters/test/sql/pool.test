@@ -1,5 +1,5 @@
 # name: test/sql/pool.test
-# description: the pool is reached through its server and reports its members and extents
+# description: the pool is reached through its server and reports its members and blocks
 # group: [sql]
 
 # SPDX-FileCopyrightText: Simon A. F. Lund <os@safl.dk>
@@ -11,7 +11,7 @@ require xnvme_usfs
 require-env XNVME_USFS_SOCKET_DIR
 
 query IIIII
-SELECT pool, member_index, layout_version, extent_size, extents > 0 AND free_extents <= extents
+SELECT pool, member_index, layout_version, block_size, blocks > 0 AND free_blocks <= blocks
 FROM xnvme_usfs_pool_info('ci') WHERE member_index = 0;
 ----
 ci	0	3	262144	true

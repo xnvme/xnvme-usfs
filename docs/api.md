@@ -141,7 +141,7 @@ not a file.
 struct xnvme_usfs_info {
 	uint32_t layout_version;
 	uint32_t nmembers;
-	uint64_t extent_size;
+	uint64_t block_size;
 	uint64_t generation;
 	uint64_t files;
 };
@@ -149,7 +149,7 @@ struct xnvme_usfs_info {
 
 `xnvme_usfs_info()` fills this struct with the state of the pool in its
 server: the layout version of the pool's superblocks, the number of members,
-`extent_size`, the size in bytes of the blocks in which the pool allocates
+`block_size`, the size in bytes of the blocks in which the pool allocates
 space, the generation of the last table the server wrote,
 and the number of files, both committed and uncommitted.
 
@@ -188,15 +188,15 @@ entry. `name` is the NUL-terminated name of the entry within the directory.
 ```c
 struct xnvme_usfs_member {
 	uint64_t size;
-	uint64_t extents;
-	uint64_t free_extents;
+	uint64_t blocks;
+	uint64_t free_blocks;
 	char path[XNVME_USFS_NAME_MAX + 1];
 };
 ```
 
 `struct xnvme_usfs_member` is one member of the pool. `size` is the size of the
-member in bytes, `extents` is the number of blocks of `extent_size` bytes that it
-holds, and `free_extents` is the number of those that are free. `path` is the NUL-terminated
+member in bytes, `blocks` is the number of blocks of `block_size` bytes that it
+holds, and `free_blocks` is the number of those that are free. `path` is the NUL-terminated
 name of the member as the superblock lists it.
 
 ## Errors
@@ -288,7 +288,7 @@ members written and `*remaining` to the number of members after those. With
 `max` 0, `*remaining` is the number of members from `offset` on, and
 `members` may be `NULL`. The members of a pool do not change while the pool
 is served, so `xnvme_usfs_members()` has no `version` argument as
-`xnvme_usfs_list()` has. `free_extents` is the number of blocks of the member
+`xnvme_usfs_list()` has. `free_blocks` is the number of blocks of the member
 that are not allocated to a file and that the server can lease.
 
 ### xnvme_usfs_lba_size()

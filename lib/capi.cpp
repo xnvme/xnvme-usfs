@@ -252,7 +252,7 @@ int xnvme_usfs_info(struct xnvme_usfs_session *s, struct xnvme_usfs_info *info) 
 		auto stats = s->session->client.Info();
 		info->layout_version = stats.layout_version;
 		info->nmembers = uint32_t(stats.members.size());
-		info->extent_size = stats.block_size;
+		info->block_size = stats.block_size;
 		info->generation = stats.generation;
 		info->files = stats.files;
 		return 0;
@@ -297,8 +297,8 @@ int xnvme_usfs_members(struct xnvme_usfs_session *s, uint64_t offset, struct xnv
 			}
 			members[i] = {};
 			members[i].size = m.size;
-			members[i].extents = m.blocks;
-			members[i].free_extents =
+			members[i].blocks = m.blocks;
+			members[i].free_blocks =
 			    first + i < stats.free_blocks.size() ? stats.free_blocks[first + i] : 0;
 			std::memcpy(members[i].path, m.path.c_str(), m.path.size());
 		}

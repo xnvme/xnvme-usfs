@@ -26,8 +26,8 @@ static unique_ptr<FunctionData> PoolBind(ClientContext &context, TableFunctionBi
                                          vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto data = make_uniq<PoolBindData>();
 	data->name = input.inputs[0].ToString();
-	names = {"pool",         "member_index",   "member",      "size_bytes", "extents",
-	         "free_extents", "layout_version", "extent_size", "generation", "files"};
+	names = {"pool",        "member_index",   "member",     "size_bytes", "blocks",
+	         "free_blocks", "layout_version", "block_size", "generation", "files"};
 	return_types = {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::BIGINT,
 	                LogicalType::BIGINT,  LogicalType::BIGINT, LogicalType::INTEGER, LogicalType::BIGINT,
 	                LogicalType::BIGINT,  LogicalType::BIGINT};
@@ -57,10 +57,10 @@ static void PoolScan(ClientContext &context, TableFunctionInput &input, DataChun
 		output.SetValue(1, count, Value::BIGINT(int64_t(i)));
 		output.SetValue(2, count, Value(string(s.members[i].path)));
 		output.SetValue(3, count, Value::BIGINT(int64_t(s.members[i].size)));
-		output.SetValue(4, count, Value::BIGINT(int64_t(s.members[i].extents)));
-		output.SetValue(5, count, Value::BIGINT(int64_t(s.members[i].free_extents)));
+		output.SetValue(4, count, Value::BIGINT(int64_t(s.members[i].blocks)));
+		output.SetValue(5, count, Value::BIGINT(int64_t(s.members[i].free_blocks)));
 		output.SetValue(6, count, Value::INTEGER(int32_t(s.pool.layout_version)));
-		output.SetValue(7, count, Value::BIGINT(int64_t(s.pool.extent_size)));
+		output.SetValue(7, count, Value::BIGINT(int64_t(s.pool.block_size)));
 		output.SetValue(8, count, Value::BIGINT(int64_t(s.pool.generation)));
 		output.SetValue(9, count, Value::BIGINT(int64_t(s.pool.files)));
 		count++;
