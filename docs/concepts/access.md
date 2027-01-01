@@ -118,7 +118,7 @@ memory. The DMA memory is either memory from `xnvme_usfs_dma_alloc()` or the
 memory of another device, registered as a dma-buf with
 `xnvme_usfs_register_dmabuf()`. The CPU does not access the bytes, so a direct
 read also works with memory that the CPU cannot access. The read fails with
-`EINVAL` when its offset or length is not a multiple of the pool's block size,
+`EINVAL` when its offset or length is not a multiple of `xnvme_usfs_lba_size()`,
 when it extends past the last block of the file that is on the drives, or when
 it covers a hole. `xnvme_usfs_dma_alloc()` allocates memory through the first
 member. Under `upcie`, the memory comes from the heap of the HOMI server, and

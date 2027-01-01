@@ -17,7 +17,7 @@ The server creates the cache in a memfd and allocates its memory with
 `fallocate()` when it starts, so the memory is charged to the server and a
 client does not fail for want of it. The server passes the memfd to each
 client with the response to `HELLO`, and the client maps it. The cache holds
-pages of the members' largest block size, at least 4 KiB. The pool's block size and
+pages of the members' largest logical block size, at least 4 KiB. The pool's block size and
 the data offset of the pool must be multiples of the page, or the server does
 not start.
 

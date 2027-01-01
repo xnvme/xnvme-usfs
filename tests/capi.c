@@ -661,7 +661,7 @@ main(int argc, char **argv)
 	{
 		// Direct reads into DMA memory: whole logical blocks across the pool's, the end's block, and
 		// what is refused
-		uint32_t bs = xnvme_usfs_block_size(s);
+		uint32_t bs = xnvme_usfs_lba_size(s);
 		size_t len = 3 * MIB + 3 * bs + 100;
 		unsigned char *data = malloc(len);
 		unsigned char *dma = xnvme_usfs_dma_alloc(s, 4 * MIB);
@@ -738,7 +738,7 @@ main(int argc, char **argv)
 	{
 		// A direct read into a udmabuf registered under a PROT_NONE range, which faults on any
 		// access; XNVME_USFS_DMABUF_REQUIRED makes each skip a failure
-		uint32_t bs = xnvme_usfs_block_size(s);
+		uint32_t bs = xnvme_usfs_lba_size(s);
 		size_t len = 3 * MIB + 3 * bs + 100;
 		unsigned char *data = malloc(len);
 		void *mapped = MAP_FAILED, *reserved = MAP_FAILED;
@@ -1398,7 +1398,7 @@ main(int argc, char **argv)
 	// A write past the end that ends inside a block, and an append after it from another thread,
 	// both keep their bytes in that block
 	{
-		uint64_t bs = xnvme_usfs_block_size(s), n = bs + bs / 2 + 3;
+		uint64_t bs = xnvme_usfs_lba_size(s), n = bs + bs / 2 + 3;
 		struct race r = {.s = s, .end = bs + n, .rounds = 2000};
 		char *first = malloc(2 * bs), *over = malloc(n), *got = malloc(3 * bs);
 		pthread_t thread;

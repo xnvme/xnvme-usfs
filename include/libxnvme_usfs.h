@@ -465,14 +465,15 @@ int
 xnvme_usfs_submit(struct xnvme_usfs_file *f, struct xnvme_usfs_req *r, int write, void *buf,
 		uint64_t nbytes, uint64_t offset);
 /**
- * The pool's block size, which a direct read's offset and length are multiples of
+ * The largest logical block size of the pool's members, which a direct read's offset and length are
+ * multiples of
  *
  * @param s The session
  *
- * @return The block size in bytes
+ * @return The logical block size in bytes
  */
 uint32_t
-xnvme_usfs_block_size(struct xnvme_usfs_session *s);
+xnvme_usfs_lba_size(struct xnvme_usfs_session *s);
 /**
  * Allocates 'nbytes' bytes of memory that the drives transfer data to and from directly, from the
  * HOMI serving the pool, for xnvme_usfs_dma_free() to free; NULL with errno set where there is none
@@ -539,8 +540,8 @@ xnvme_usfs_unregister_dmabuf(struct xnvme_usfs_session *s, void *vaddr);
  * @param f The file
  * @param r The request, which is done or was never submitted
  * @param dma Where the blocks are read to, once the request is done
- * @param nbytes The number of bytes to read, a multiple of xnvme_usfs_block_size()
- * @param offset Where in the file the read starts, a multiple of xnvme_usfs_block_size()
+ * @param nbytes The number of bytes to read, a multiple of xnvme_usfs_lba_size()
+ * @param offset Where in the file the read starts, a multiple of xnvme_usfs_lba_size()
  *
  * @return 0 on success, a negative errno on failure
  *
