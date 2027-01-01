@@ -124,7 +124,7 @@ free_blocks(struct xnvme_usfs_session *s)
 
 	CHECK(xnvme_usfs_members(s, 0, m, 8, &count, &remaining) == 0 && remaining == 0);
 	for (uint32_t i = 0; i < count; i++) {
-		n += m[i].free_extents;
+		n += m[i].free_blocks;
 	}
 
 	return n;
@@ -714,8 +714,8 @@ main(int argc, char **argv)
 			}
 			// Grown by a truncate past its blocks: a hole
 			struct xnvme_usfs_info info = {0};
-			CHECK(xnvme_usfs_info(s, &info) == 0 && info.extent_size > 0);
-			uint64_t hole = (len + info.extent_size - 1) / info.extent_size * info.extent_size;
+			CHECK(xnvme_usfs_info(s, &info) == 0 && info.block_size > 0);
+			uint64_t hole = (len + info.block_size - 1) / info.block_size * info.block_size;
 			CHECK(xnvme_usfs_ftruncate(d, hole + 2 * MIB) == 0);
 			CHECK(xnvme_usfs_submit_direct(d, a, dma, MIB, hole) == 0 &&
 			      xnvme_usfs_wait(a) == -EINVAL);
@@ -925,11 +925,11 @@ main(int argc, char **argv)
 		int bad = 0;
 
 		CHECK(xnvme_usfs_info(s, &info) == 0);
-		CHECK(info.nmembers >= 1 && info.extent_size > 0 && info.files >= 1);
+		CHECK(info.nmembers >= 1 && info.block_size > 0 && info.files >= 1);
 		do {
 			CHECK(xnvme_usfs_members(s, offset, m, 1, &count, &remaining) == 0);
-			bad |= count != 1 || !m[0].path[0] || !m[0].size || !m[0].extents ||
-			       m[0].free_extents > m[0].extents;
+			bad |= count != 1 || !m[0].path[0] || !m[0].size || !m[0].blocks ||
+			       m[0].free_blocks > m[0].blocks;
 			offset += count;
 		} while (remaining && count);
 		CHECK(!bad && offset == info.nmembers);

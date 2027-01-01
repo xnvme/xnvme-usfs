@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
 		auto info = session->Info();
 		uint64_t size = 0;
 		for (auto &m : info.members) {
-			size += m.free_extents * info.pool.extent_size;
+			size += m.free_blocks * info.pool.block_size;
 		}
 		rest->Truncate(size);
 		rest->Write("f", 1, size - 1);

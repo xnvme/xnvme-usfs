@@ -67,19 +67,19 @@ use the same backend. [Pools and members](concepts/pools.md) describes the
 partitions, [md RAID 0 members](concepts/md-raid0.md) describes the md sets,
 and [Access](concepts/access.md) describes the backends.
 
-A size, such as the argument of `--extent-size`, is a number of bytes. A
+A size, such as the argument of `--block-size`, is a number of bytes. A
 suffix `K`, `M`, `G` or `T` multiplies the number by 1024, 1024^2, 1024^3 or
 1024^4.
 
 ## xnvme usfs mkfs
 
 ```
-xnvme usfs mkfs --pool NAME --member MEMBER... ACCESS [--extent-size BYTES] [--overwrite]
+xnvme usfs mkfs --pool NAME --member MEMBER... ACCESS [--block-size BYTES] [--overwrite]
 ```
 
 Formats the members as a pool. `mkfs` writes a superblock to every member,
 which names the pool and all its members, and an empty table to member 0.
-`--extent-size` sets the block size, in which space is allocated and striped
+`--block-size` sets the block size, in which space is allocated and striped
 over the members: a power of two of at least 64 KiB, by default 256 KiB. `mkfs` fails with `EEXIST` when a
 member already contains a superblock of xnvme usfs, unless `--overwrite` is
 given. `mkfs` fails with `EBUSY` when a running `xnvme usfs serve` or another
@@ -143,11 +143,11 @@ xnvme usfs info --pool NAME --member MEMBER... ACCESS
 Reads the superblocks and the table from the members and prints the table
 that is stored on the drives. `info` does not connect to a server and does
 not take the drive locks. The fields of each output line are separated by
-tabs. The first five lines give `pool`, `layout_version`, `extent_size`,
+tabs. The first five lines give `pool`, `layout_version`, `block_size`,
 `slot_size` and `generation`, each followed by its value. Then follows one
 line for each directory, with `dir` and the name of the directory, and one
 line for each committed file, with `file`, the name of the file, its
-committed size, its number of extents and its number of blocks. `extent_size`
+committed size, its number of extents and its number of blocks. `block_size`
 is the block size of the pool. A file that no client has committed
 is not in the table, so `info` does not print it. `info` does not print the
 members.
@@ -197,12 +197,12 @@ has no cache, `drop-cache` does nothing and exits with 0.
 ## mkfs.xnvme-usfs
 
 ```
-mkfs.xnvme-usfs [-L NAME] [-E EXTENT_SIZE] [-f] [-H N] MEMBER...
+mkfs.xnvme-usfs [-L NAME] [-b BLOCK_SIZE] [-f] [-H N] MEMBER...
 ```
 
 Formats a pool as `xnvme usfs mkfs` does, and takes the options of a `mkfs`
 helper. The name of the pool is `xnvme-usfs` unless `-L` gives another name.
-`-E` sets the block size, and `-f` has the effect of `--overwrite`. `-H`
+`-b` sets the block size, and `-f` has the effect of `--overwrite`. `-H`
 gives the HOMI id, which defaults to the value of `XNVME_USFS_HOMI_ID`. The
 backend is the value of `XNVME_USFS_BACKEND`, or `upcie` when that variable is
 unset or empty.

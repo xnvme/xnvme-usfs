@@ -8,11 +8,10 @@ SPDX-License-Identifier: CC-BY-4.0
 
 The data areas of a pool's members form one address space, divided into blocks
 of 256 KiB. `mkfs` sets the block size for the pool: a power of two of at least
-64 KiB, given with `--extent-size` or `-E`. The block is the unit in which the
+64 KiB, given with `--block-size` or `-b`. The block is the unit in which the
 server allocates space to files, and the unit in which the space is striped
 over the members. 256 KiB is also the size of the largest command, so one
-command reads or writes one block. The C interface and `xnvme usfs info` name
-the block size `extent_size`.
+command reads or writes one block.
 
 ## From a block to a member
 

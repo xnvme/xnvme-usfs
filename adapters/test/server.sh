@@ -62,7 +62,9 @@ await() {
 }
 
 format() {
-	"$XNVME" usfs mkfs --pool ci $access --extent-size "$1" --overwrite >/dev/null
+	"$XNVME" usfs mkfs --pool ci $access --block-size "$1" --overwrite >/dev/null
+	"$XNVME" usfs info --pool ci $access | grep -qx "block_size	$(numfmt --from=iec "$1")" ||
+		fail "info does not give the block size that mkfs took"
 }
 
 serve() {

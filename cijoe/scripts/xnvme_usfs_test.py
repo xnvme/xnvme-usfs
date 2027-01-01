@@ -52,9 +52,9 @@ SUITES = {
              " && XNVME_USFS_CACHE_SIZE=64M test/with-xnvme-usfs.sh test/bench.sh",
     "capi": "XNVME_USFS_APPEND_BUFFER=0 test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
             " && test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
-            " && XNVME_USFS_EXTENT_SIZE=64M test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
+            " && XNVME_USFS_BLOCK_SIZE=64M test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
             " && XNVME_USFS_CACHE_SIZE=64M test/with-xnvme-usfs.sh xnvme test usfs-capi ci"
-            " && XNVME_USFS_CACHE_SIZE=64M XNVME_USFS_EXTENT_SIZE=64M test/with-xnvme-usfs.sh xnvme test usfs-capi ci",
+            " && XNVME_USFS_CACHE_SIZE=64M XNVME_USFS_BLOCK_SIZE=64M test/with-xnvme-usfs.sh xnvme test usfs-capi ci",
     "rocksdb": "test/with-xnvme-usfs.sh test/rocksdb.sh",
     "two-engines": "test/with-xnvme-usfs.sh test/two-engines.sh",
     "two-pools": "test/two-pools.sh",

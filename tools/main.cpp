@@ -59,13 +59,13 @@ struct Args {
 //! and 64.
 [[noreturn]] static void Usage(bool asked = false) {
 	fprintf(asked ? stdout : stderr,
-	        "usage: xnvme usfs mkfs  --pool NAME --member MEMBER... ACCESS [--extent-size BYTES] [--overwrite]\n"
+	        "usage: xnvme usfs mkfs  --pool NAME --member MEMBER... ACCESS [--block-size BYTES] [--overwrite]\n"
 	        "       xnvme usfs serve --pool NAME --member MEMBER... ACCESS [--socket PATH] [--view DIR]\n"
 	        "                        [--cache-size BYTES [--cache-fill-max BYTES]] [--trace]\n"
 	        "       xnvme usfs info  --pool NAME --member MEMBER... ACCESS\n"
 	        "       xnvme usfs cp POOL in LOCAL NAME | xnvme usfs cp POOL out NAME LOCAL\n"
 	        "       xnvme usfs drop-cache POOL\n"
-	        "       mkfs.xnvme-usfs [-L NAME] [-E EXTENT_SIZE] [-f] [-H N] MEMBER...\n"
+	        "       mkfs.xnvme-usfs [-L NAME] [-b BLOCK_SIZE] [-f] [-H N] MEMBER...\n"
 	        "       mount.xnvme-usfs MEMBER DIR [-o homi=N,socket=PATH,cache=BYTES,cache_fill_max=BYTES,trace]\n"
 	        "members are controllers held by 'homi serve' under the HOMI id N, or partition K of a controller's\n"
 	        "GPT as BDF/pK, of type a04faa88-135a-4457-b8f6-db8bbaf344b8; sizes take a K, M, G or T suffix; the\n"
@@ -119,7 +119,7 @@ static void DefaultSocket(Args &a) {
 	}
 }
 
-//! mkfs.xnvme-usfs [-L NAME] [-E EXTENT_SIZE] [-f] [-H N] MEMBER...
+//! mkfs.xnvme-usfs [-L NAME] [-b BLOCK_SIZE] [-f] [-H N] MEMBER...
 static Args ParseMkfs(int argc, char **argv) {
 	Args a;
 	a.command = "mkfs";
@@ -129,11 +129,11 @@ static Args ParseMkfs(int argc, char **argv) {
 		std::string opt = argv[i];
 		if (opt == "-f") {
 			a.overwrite = true;
-		} else if ((opt == "-L" || opt == "-E" || opt == "-H") && i + 1 < argc) {
+		} else if ((opt == "-L" || opt == "-b" || opt == "-H") && i + 1 < argc) {
 			const char *val = argv[++i];
 			if (opt == "-L") {
 				a.pool = val;
-			} else if (opt == "-E") {
+			} else if (opt == "-b") {
 				a.block_size = ParseSize(val);
 			} else {
 				a.access.homi_id = uint32_t(ParseSize(val));
@@ -240,7 +240,7 @@ static Args Parse(int argc, char **argv) {
 			a.socket = val;
 		} else if (opt == "--view") {
 			a.view = val;
-		} else if (opt == "--extent-size") {
+		} else if (opt == "--block-size") {
 			a.block_size = ParseSize(val);
 		} else if (opt == "--cache-size") {
 			a.cache_size = ParseSize(val);
@@ -487,7 +487,7 @@ static int Info(const Args &a) {
 	auto pool = Pool::Open(a.pool, a.members, a.access);
 	auto table = pool->ReadTable();
 	auto &sb = pool->Super();
-	printf("pool\t%s\nlayout_version\t%u\nextent_size\t%llu\nslot_size\t%llu\ngeneration\t%llu\n", sb.pool_name.c_str(),
+	printf("pool\t%s\nlayout_version\t%u\nblock_size\t%llu\nslot_size\t%llu\ngeneration\t%llu\n", sb.pool_name.c_str(),
 	       sb.layout_version, (unsigned long long)sb.block_size, (unsigned long long)sb.slot_size,
 	       (unsigned long long)table.generation);
 	for (auto &e : table.entries) {

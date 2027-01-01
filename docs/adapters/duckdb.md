@@ -155,13 +155,13 @@ of the pool. The values come from `Session::Info()`, which calls
 | `member_index` | `BIGINT` | the member's place in the pool |
 | `member` | `VARCHAR` | the member's name |
 | `size_bytes` | `BIGINT` | the member's size |
-| `extents` | `BIGINT` | the member's blocks of `extent_size` bytes |
-| `free_extents` | `BIGINT` | those of the blocks that the server can lease |
+| `blocks` | `BIGINT` | the member's blocks of `block_size` bytes |
+| `free_blocks` | `BIGINT` | those of the blocks that the server can lease |
 | `layout_version` | `INTEGER` | the layout version of the superblocks |
-| `extent_size` | `BIGINT` | the block size of the pool in bytes |
+| `block_size` | `BIGINT` | the block size of the pool in bytes |
 | `generation` | `BIGINT` | the generation of the last table written |
 | `files` | `BIGINT` | the files the server has, committed or not |
 
 ```sql
-SELECT member, free_extents FROM xnvme_usfs_pool_info('pool');
+SELECT member, free_blocks FROM xnvme_usfs_pool_info('pool');
 ```

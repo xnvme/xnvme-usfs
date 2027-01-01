@@ -157,7 +157,7 @@ def _serve(cijoe, device, homi_id, opts=""):
     _workdir(cijoe)
 
     err, _ = cijoe.run(
-        f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 1M --overwrite"
+        f"xnvme usfs mkfs --pool {POOL} {access} --block-size 1M --overwrite"
     )
     assert not err, "xnvme usfs mkfs failed"
 
@@ -424,7 +424,7 @@ def test_lease(cijoe, device, be_opts, cli_args):
     _workdir(cijoe)
 
     err, _ = cijoe.run(
-        f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 64K --overwrite"
+        f"xnvme usfs mkfs --pool {POOL} {access} --block-size 64K --overwrite"
     )
     assert not err, "xnvme usfs mkfs failed"
     _start(cijoe, POOL, access)
@@ -491,7 +491,7 @@ def test_turns(cijoe, device, be_opts, cli_args):
 
     # A block holds far more commands than a queue, so that a request that finishes one member first is seen
     err, _ = cijoe.run(
-        f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 64M --overwrite"
+        f"xnvme usfs mkfs --pool {POOL} {access} --block-size 64M --overwrite"
     )
     assert not err, "xnvme usfs mkfs failed"
     _start(cijoe, POOL, access)
@@ -550,7 +550,7 @@ def test_cli(cijoe, device, be_opts, cli_args):
         return f"xnvme usfs {command} --pool {pool} {_access(members, homi_id)} {opts}"
 
     def mkfs(pool, members):
-        err, _ = cijoe.run(fs("mkfs", pool, members, "--extent-size 1M --overwrite"))
+        err, _ = cijoe.run(fs("mkfs", pool, members, "--block-size 1M --overwrite"))
         assert not err, "xnvme usfs mkfs failed"
 
     def poke(offset, hexbytes):
@@ -561,7 +561,7 @@ def test_cli(cijoe, device, be_opts, cli_args):
     mkfs("p", [m0])
     _fails(
         cijoe,
-        fs("mkfs", "p", [m0], "--extent-size 1M"),
+        fs("mkfs", "p", [m0], "--block-size 1M"),
         "already holds a pool superblock",
     )
     mkfs("p", [m0])
@@ -592,9 +592,9 @@ def test_cli(cijoe, device, be_opts, cli_args):
     _fails(
         cijoe, fs("mkfs", "'bad name'", [m1], "--overwrite"), "may hold only letters"
     )
-    _fails(cijoe, fs("mkfs", "p", [m1], "--extent-size 3M --overwrite"), "power of two")
+    _fails(cijoe, fs("mkfs", "p", [m1], "--block-size 3M --overwrite"), "power of two")
     _fails(
-        cijoe, fs("mkfs", "p", [m1], "--extent-size 1T --overwrite"), "holds no block"
+        cijoe, fs("mkfs", "p", [m1], "--block-size 1T --overwrite"), "holds no block"
     )
 
     # The member list is part of the pool: a subset or a reordering is refused
@@ -1283,7 +1283,7 @@ def test_stripe_kernel(cijoe, device, be_opts, cli_args):
             _md_holds(cijoe, array, blocks, offset, "fs.bin")
 
             err, _ = cijoe.run(
-                f"xnvme usfs mkfs --pool {POOL} {access} --extent-size 1M --overwrite"
+                f"xnvme usfs mkfs --pool {POOL} {access} --block-size 1M --overwrite"
             )
             assert not err, f"xnvme usfs mkfs failed through {backend}"
             _start(cijoe, POOL, access)

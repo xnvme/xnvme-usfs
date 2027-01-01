@@ -75,7 +75,7 @@ struct xnvme_usfs_open_opts {
 struct xnvme_usfs_info {
 	uint32_t layout_version;
 	uint32_t nmembers;
-	uint64_t extent_size; ///< The bytes of a block, in which space is allocated and striped over the members
+	uint64_t block_size; ///< The bytes of a block, in which space is allocated and striped over the members
 	uint64_t generation;
 	uint64_t files;
 };
@@ -108,11 +108,11 @@ struct xnvme_usfs_entry {
 	char name[XNVME_USFS_NAME_MAX + 1]; ///< The entry's name in its directory, NUL-terminated
 };
 
-/** One member of the pool: its size, its blocks of 'extent_size' bytes, and how many of those are free */
+/** One member of the pool: its size, its blocks of 'block_size' bytes, and how many of those are free */
 struct xnvme_usfs_member {
 	uint64_t size;
-	uint64_t extents;
-	uint64_t free_extents;
+	uint64_t blocks;
+	uint64_t free_blocks;
 	char path[XNVME_USFS_NAME_MAX + 1]; ///< NUL-terminated
 };
 

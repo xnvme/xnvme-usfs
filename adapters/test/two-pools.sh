@@ -35,7 +35,7 @@ if [ -n "${XNVME_USFS_HOMI_ID:-}" ]; then
 fi
 
 serve() {
-	"$XNVME" usfs mkfs --pool "$1" --member "$2" $access --extent-size 1M --overwrite >/dev/null
+	"$XNVME" usfs mkfs --pool "$1" --member "$2" $access --block-size 1M --overwrite >/dev/null
 	# The front end execs the server, so the pid is the server's
 	"$XNVME" usfs serve --pool "$1" --member "$2" $access --socket "$work/$1.sock" 2>"$work/$1.log" &
 	pids="$pids $!"
