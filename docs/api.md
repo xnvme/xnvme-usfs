@@ -23,7 +23,7 @@ with their declarations, grouped by the object the functions act on.
 
 A function returns 0, a count, or a negative errno. There are three
 exceptions. `xnvme_usfs_dma_alloc()` returns a pointer, or `NULL` with `errno`
-set. `xnvme_usfs_block_size()` returns the block size. `xnvme_usfs_disconnect()`,
+set. `xnvme_usfs_lba_size()` returns a size in bytes. `xnvme_usfs_disconnect()`,
 `xnvme_usfs_req_free()` and `xnvme_usfs_dma_free()` return nothing.
 
 A function that fails writes a message to a buffer of the calling thread, and
@@ -291,15 +291,15 @@ is served, so `xnvme_usfs_members()` has no `version` argument as
 `xnvme_usfs_list()` has. `free_extents` is the number of blocks of the member
 that are not allocated to a file and that the server can lease.
 
-### xnvme_usfs_block_size()
+### xnvme_usfs_lba_size()
 
 ```c
-uint32_t xnvme_usfs_block_size(struct xnvme_usfs_session *s);
+uint32_t xnvme_usfs_lba_size(struct xnvme_usfs_session *s);
 ```
 
-Returns the block size of the pool in bytes, which is the largest block size
-of the pool's members. The offset and the length of
-`xnvme_usfs_submit_direct()` must be multiples of the block size.
+Returns the largest logical block size of the pool's members in bytes. The
+offset and the length of `xnvme_usfs_submit_direct()` must be multiples of
+that size.
 
 ## Names
 
@@ -704,7 +704,7 @@ Starts a read of `nbytes` bytes at `offset` in which the drives transfer the
 data directly into `dma`, and the library does not copy the bytes on the
 CPU. `dma` is memory from `xnvme_usfs_dma_alloc()` or the address range of a
 registered dma-buf. `offset` and `nbytes` must be multiples of
-`xnvme_usfs_block_size()`. The range must consist of blocks of the file that
+`xnvme_usfs_lba_size()`. The range must consist of blocks of the file that
 are stored on the drives, so it must not include a range without blocks
 or appends held in memory. A request that does not meet these conditions
 fails with `-EINVAL`, and `xnvme_usfs_wait()` returns that error. When the file

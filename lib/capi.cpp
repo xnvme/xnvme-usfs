@@ -349,7 +349,7 @@ int xnvme_usfs_submit_direct(struct xnvme_usfs_file *f, struct xnvme_usfs_req *r
 	});
 }
 
-uint32_t xnvme_usfs_block_size(struct xnvme_usfs_session *s) {
+uint32_t xnvme_usfs_lba_size(struct xnvme_usfs_session *s) {
 	return s->session->lba_size;
 }
 

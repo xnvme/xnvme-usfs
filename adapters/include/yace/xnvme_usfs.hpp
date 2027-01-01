@@ -793,12 +793,13 @@ class session {
 	members(uint64_t offset, detail::span<struct ::xnvme_usfs_member> members);
 
 	/**
-	 * The pool's block size, which a direct read's offset and length are multiples of
+	 * The largest logical block size of the pool's members, which a direct read's offset and
+	 * length are multiples of
 	 *
-	 * @return The block size in bytes
+	 * @return The logical block size in bytes
 	 */
 	uint32_t
-	block_size();
+	lba_size();
 
 	/**
 	 * Allocates 'nbytes' bytes of memory that the drives transfer data to and from directly,
@@ -978,8 +979,8 @@ class file {
 	 *
 	 * @param r The request, which is done or was never submitted
 	 * @param dma Where the blocks are read to, once the request is done
-	 * @param nbytes The number of bytes to read, a multiple of xnvme_usfs_block_size()
-	 * @param offset Where in the file the read starts, a multiple of xnvme_usfs_block_size()
+	 * @param nbytes The number of bytes to read, a multiple of xnvme_usfs_lba_size()
+	 * @param offset Where in the file the read starts, a multiple of xnvme_usfs_lba_size()
 	 * @throws std::system_error xnvme_usfs_submit_direct() returns: 0 on success, a negative
 	 * errno on failure
 	 */
@@ -1170,9 +1171,9 @@ session::members(uint64_t offset, detail::span<struct ::xnvme_usfs_member> membe
 }
 
 inline uint32_t
-session::block_size()
+session::lba_size()
 {
-	auto ret = ::xnvme_usfs_block_size(ptr_.get());
+	auto ret = ::xnvme_usfs_lba_size(ptr_.get());
 	return ret;
 }
 

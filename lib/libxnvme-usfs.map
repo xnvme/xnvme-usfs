@@ -25,7 +25,7 @@
 		xnvme_usfs_req_new;
 		xnvme_usfs_req_free;
 		xnvme_usfs_submit;
-		xnvme_usfs_block_size;
+		xnvme_usfs_lba_size;
 		xnvme_usfs_dma_alloc;
 		xnvme_usfs_dma_free;
 		xnvme_usfs_register_dmabuf;
