@@ -13,6 +13,7 @@ if get_option('tests')
     'requests': 'requests.cpp',
     'orphan': 'orphan.cpp',
     'lease': 'lease.cpp',
+    'full': 'full.cpp',
     'capi': 'capi.c',
     'hold': 'hold.cpp',
     'crash': 'crash.cpp',

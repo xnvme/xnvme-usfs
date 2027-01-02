@@ -185,6 +185,8 @@ void File::Start(Request &r) {
 			} else if (r.offset == size + Pending() &&
 			           (Pending() || size % bs || r.nbytes % bs || Held(r.nbytes))) {
 				LoadStage();
+				// Leased now, so that the append fails where the pool is full, and not the sync or truncate after it
+				LeaseTo(r.offset + r.nbytes);
 				Stage(static_cast<const uint8_t *>(r.buf), r.nbytes);
 				if (!Held(r.nbytes)) {
 					WriteStage();

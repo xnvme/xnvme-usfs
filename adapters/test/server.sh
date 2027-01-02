@@ -4,10 +4,11 @@
 # SPDX-License-Identifier: MIT
 #
 # The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
-# as it was, the index, a lease that the pool has no room for, a request over two members, a client whose server is killed, the trace of the C
-# interface's test, and the FUSE view, also after a server that was killed. Takes what with-xnvme-usfs.sh takes, with
-# two or three members, and root for the view. With three, where files are on members of different sizes, a request over
-# three members and the C interface's test also run on a pool of all of them. The third is to be smaller than the others.
+# as it was, the index, a lease that the pool has no room for, a nearly full pool, a request over two members, a client
+# whose server is killed, the trace of the C interface's test, and the FUSE view, also after a server that was killed.
+# Takes what with-xnvme-usfs.sh takes, with two or three members, and root for the view. With three, where files are on
+# members of different sizes, a request over three members and the C interface's test also run on a pool of all of them.
+# The third is to be smaller than the others.
 #
 #   XNVME_USFS_HOMI_ID=1 XNVME_USFS_MEMBER="0000:01:00.0 0000:02:00.0" test/server.sh
 set -eu
@@ -113,6 +114,19 @@ stop
 format 64K
 serve
 "$XNVME" test usfs-lease ci || fail "usfs-lease failed"
+stop
+
+# What was synced in a nearly full pool is there after the server was killed
+format 64K
+serve
+mkdir "$work/copies"
+"$XNVME" test usfs-full ci "$work/copies" || fail "usfs-full failed"
+crash
+serve
+for copy in "$work/copies"/*; do
+	"$XNVME" usfs cp ci out "$(basename "$copy")" "$work/back"
+	cmp "$copy" "$work/back" || fail "a file of a nearly full pool changed when the server was killed"
+done
 stop
 
 # A block holds far more commands than a queue, so that a request that finishes one member first is seen
