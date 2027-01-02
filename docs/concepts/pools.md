@@ -28,6 +28,9 @@ describes the backends.
 | Partition N of its GPT | `0000:03:00.0/p2` | `/dev/nvme0n1/p2` | `/dev/ng0n1/p2` |
 | An md RAID 0 set | `0000:03:00.0+0000:04:00.0` | `/dev/nvme0n1+/dev/nvme1n1` | `/dev/ng0n1+/dev/ng1n1` |
 
+The `io_uring` backends also take the names of the column `upcie`.
+[Access](access.md) describes how they find the drive.
+
 A name that ends in `/pN`, where N is 1 or greater, names partition N of the
 namespace named before `/pN`. The partition must have the GPT partition type
 of xnvme usfs, `a04faa88-135a-4457-b8f6-db8bbaf344b8`. To open the partition,

@@ -12,6 +12,15 @@ determines how a process opens a member. The server and every client of a pool
 must use the same backend, because a client opens the member names that the
 server returns in `HELLO`.
 
+Under the kernel's backends, a member can also be named by the PCI address of
+its controller, as under `upcie`. xnvme usfs then opens the device that the
+kernel's nvme driver has for namespace 1 of the controller, which it finds in
+`/sys/bus/pci/devices/ADDRESS/nvme`, and fails with `ENXIO` when there is none.
+A pool whose members are named by PCI address can thus be served under `upcie`
+while its drives are bound to vfio-pci, and under a kernel backend while the
+drives are bound to the nvme driver. The server and all clients have to stop
+before the change.
+
 ## The backends
 
 | Backend | Member | How xNVMe opens it |

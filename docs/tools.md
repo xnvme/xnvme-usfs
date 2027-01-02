@@ -61,6 +61,11 @@ select how the commands access the members:
 * `--backend io_uring_cmd`: a member is the character device of a namespace,
   such as `/dev/ng0n1`, or a partition or an md set written in the same way.
 
+With each `io_uring` backend, a member can also be named by PCI address, as for
+`upcie`. A pool stores the names that `mkfs` was given and is opened only by
+them, so name the members by PCI address in a pool that is to be served both
+through HOMI and through the kernel's nvme driver.
+
 The backend defaults to the value of `XNVME_USFS_BACKEND`, and to `upcie` when
 that variable is unset or empty. The server and every client of a pool must
 use the same backend. [Pools and members](concepts/pools.md) describes the
