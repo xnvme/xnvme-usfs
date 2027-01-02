@@ -897,6 +897,12 @@ Drive::Drive(const std::string &path_p, const Access &access, Member::Stats &sta
 	nsid = xnvme_dev_get_nsid(dev);
 	lba_nbytes = geo->lba_nbytes;
 	size = geo->tbytes;
+	// xNVMe opens a link named as a PCI address through the kernel without reading the geometry of the drive
+	if (!lba_nbytes || !size) {
+		xnvme_dev_close(dev);
+		Fail(ENXIO, "xnvme usfs: cannot open member '%s' with the '%s' backend: xNVMe gives no block size or no size",
+		     path.c_str(), access.backend.c_str());
+	}
 	// A command transfers at most 65536 blocks (nlb is 16 bits, zero-based), the controller's MDTS, and a slot's size
 	chunk = std::min<uint64_t>(uint64_t(lba_nbytes) << 16, SLOT_MAX);
 	if (geo->mdts_nbytes && geo->mdts_nbytes < chunk) {

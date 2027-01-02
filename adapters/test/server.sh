@@ -6,6 +6,7 @@
 # The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
 # as it was, the index, a lease that the pool has no room for, a nearly full pool, a request over two members, a client
 # whose server is killed, the trace of the C interface's test, and the FUSE view, also after a server that was killed.
+# Under io_uring and io_uring_direct, also a member that xNVMe opens without a block size.
 # Takes what with-xnvme-usfs.sh takes, with two or three members, and root for the view. With three, where files are on
 # members of different sizes, a request over three members and the C interface's test also run on a pool of all of them.
 # The third is to be smaller than the others.
@@ -88,6 +89,21 @@ crash() {
 	wait "$pid" 2>/dev/null || true
 	pid=""
 }
+
+# A link to a drive, named as a PCI address, is refused and does not stop the program with a signal
+case "$backend" in
+io_uring | io_uring_direct)
+	mkdir "$work/links"
+	ln -s "${1%%[+]*}" "$work/links/0000:ff:00.0"
+	for command in mkfs info serve; do
+		status=0
+		(cd "$work/links" && "$XNVME" usfs $command --pool ci --backend "$backend" --member 0000:ff:00.0) \
+			>"$work/refused" 2>&1 || status=$?
+		[ "$status" -eq 1 ] && grep -q "cannot open member" "$work/refused" ||
+			fail "$command of a link named as a PCI address gives $status: $(cat "$work/refused")"
+	done
+	;;
+esac
 
 mkdir "$view"
 format 1M
