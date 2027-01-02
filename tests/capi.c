@@ -1055,11 +1055,17 @@ main(int argc, char **argv)
 			seen = now;
 		}
 
-		// A write in flight while the version is read may land after a read that follows
+		// A write in flight while the version is read may land after a read that follows. A write can
+		// also be done when xnvme_usfs_submit() returns, so this writes until one is not
 		CHECK(xnvme_usfs_req_new(&r) == 0);
-		CHECK(v && r && xnvme_usfs_submit(v, r, 1, buf, n / 2, 0) == 0);
-		seen = version_of(s, name);
-		CHECK(r && xnvme_usfs_wait(r) == (ssize_t)(n / 2));
+		int done = 1;
+		for (int i = 0; i < 100 && done; i++) {
+			CHECK(v && r && xnvme_usfs_submit(v, r, 1, buf, n / 2, 0) == 0);
+			CHECK(r && xnvme_usfs_poll(r, &done) == 0);
+			seen = version_of(s, name);
+			CHECK(r && xnvme_usfs_wait(r) == (ssize_t)(n / 2));
+		}
+		CHECK(!done);
 		now = version_of(s, name);
 		CHECK(now != seen && version_of(s, name) == now);
 		seen = now;
