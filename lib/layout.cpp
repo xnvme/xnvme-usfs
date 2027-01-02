@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <exception>
 #include <random>
 #include <thread>
@@ -276,6 +277,55 @@ void ValidateAccess(const Access &access) {
 	if (access.backend == "upcie" && access.homi_id == 0) {
 		Fail(EINVAL, "xnvme usfs: uPCIe members are reached through HOMI; set the HOMI id");
 	}
+}
+
+static std::vector<std::string> Entries(const std::string &directory) {
+	std::vector<std::string> names;
+	if (auto dir = opendir(directory.c_str())) {
+		while (auto entry = readdir(dir)) {
+			names.push_back(entry->d_name);
+		}
+		closedir(dir);
+	}
+	return names;
+}
+
+static bool IsPciAddress(const std::string &name) {
+	unsigned domain, bus, device, function;
+	int length = 0;
+	return isxdigit((unsigned char)name[0]) &&
+	       sscanf(name.c_str(), "%8x:%2x:%2x.%1x%n", &domain, &bus, &device, &function, &length) == 4 &&
+	       size_t(length) == name.size();
+}
+
+std::string KernelDevice(const std::string &name, bool character, const std::string &devices) {
+	if (!IsPciAddress(name)) {
+		return name;
+	}
+	auto driver = devices + "/" + name + "/nvme";
+	for (auto &controller : Entries(driver)) {
+		for (auto &entry : Entries(driver + "/" + controller)) {
+			unsigned drive, path, number, nsid = 0;
+			int length = 0;
+			// With multipath, the entry is a path to the namespace, nvme0c1n1, and the device is nvme0n1
+			if ((sscanf(entry.c_str(), "nvme%un%u%n", &drive, &number, &length) != 2 &&
+			     sscanf(entry.c_str(), "nvme%uc%un%u%n", &drive, &path, &number, &length) != 3) ||
+			    size_t(length) != entry.size()) {
+				continue;
+			}
+			if (auto f = fopen((driver + "/" + controller + "/" + entry + "/nsid").c_str(), "r")) {
+				if (fscanf(f, "%u", &nsid) != 1) {
+					nsid = 0;
+				}
+				fclose(f);
+			}
+			if (nsid == 1) {
+				return (character ? "/dev/ng" : "/dev/nvme") + std::to_string(drive) + "n" + std::to_string(number);
+			}
+		}
+	}
+	Fail(ENXIO, "xnvme usfs: cannot open member '%s': the kernel's nvme driver has no namespace 1 at the PCI address",
+	     name.c_str());
 }
 
 void ValidateName(const std::string &name) {
@@ -882,6 +932,7 @@ Drive::Drive(const std::string &path_p, const Access &access, Member::Stats &sta
 		kernel = true;
 		snprintf(opts.be, sizeof(opts.be), "%s", "linux");
 		bool cmd = access.backend == "io_uring_cmd";
+		controller = KernelDevice(controller, cmd);
 		snprintf(opts.async, sizeof(opts.async), "%s", cmd ? "io_uring_cmd" : "io_uring");
 		snprintf(opts.sync, sizeof(opts.sync), "%s", cmd ? "nvme" : "block");
 		snprintf(opts.admin, sizeof(opts.admin), "%s", cmd ? "nvme" : "block");

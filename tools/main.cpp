@@ -258,8 +258,9 @@ static Args Parse(int argc, char **argv) {
 }
 
 //! The locks of a drive: the first is the whole drive's, the second, where the name has a partition, the partition's.
-//! The names of one drive, such as /dev/nvme0n1, /dev/ng0n1 and a link to either, give the same locks.
-static std::vector<std::string> LockNames(const std::string &drive) {
+//! The names of one drive, such as /dev/nvme0n1, /dev/ng0n1, a link to either and, under the kernel's 'backend', the
+//! PCI address, give the same locks.
+static std::vector<std::string> LockNames(const std::string &drive, const std::string &backend) {
 	auto name = drive;
 	std::string partition;
 	auto at = name.rfind("/p");
@@ -267,6 +268,9 @@ static std::vector<std::string> LockNames(const std::string &drive) {
 	    name.find_first_not_of("0123456789", at + 2) == std::string::npos) {
 		partition = std::to_string(strtoul(name.c_str() + at + 2, nullptr, 10));
 		name.resize(at);
+	}
+	if (backend != "upcie") {
+		name = KernelDevice(name, false);
 	}
 	char real[PATH_MAX];
 	if (name[0] == '/' && realpath(name.c_str(), real)) {
@@ -301,7 +305,7 @@ static std::vector<std::string> LockNames(const std::string &drive) {
 //! Takes a lock for every drive that a member names, so that two processes never format or serve the same drive, or
 //! a drive and a partition of it. A drive under uPCIe is a PCI address, which is no file to lock, so each lock is a
 //! file under /run/lock named after the drive. A partition's user holds the drive's lock shared.
-static std::vector<int> LockMembers(const std::vector<std::string> &members) {
+static std::vector<int> LockMembers(const std::vector<std::string> &members, const std::string &backend) {
 	std::vector<std::string> drives;
 	for (auto &m : members) {
 		for (auto &d : MemberDrives(m)) {
@@ -313,7 +317,7 @@ static std::vector<int> LockMembers(const std::vector<std::string> &members) {
 	}
 	std::vector<int> fds;
 	for (auto &m : drives) {
-		auto names = LockNames(m);
+		auto names = LockNames(m, backend);
 		for (size_t i = 0; i < names.size(); i++) {
 			auto path = "/run/lock/xnvme-usfs-" + names[i] + ".lock";
 			int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -362,7 +366,7 @@ static int Listen(const std::string &path) {
 }
 
 static int Serve(const Args &a) {
-	auto locks = LockMembers(a.members);
+	auto locks = LockMembers(a.members, a.access.backend);
 	Server server(Pool::Open(a.pool, a.members, a.access));
 	server.trace = a.trace;
 	if (a.cache_size) {
@@ -472,7 +476,7 @@ static int Serve(const Args &a) {
 }
 
 static int Mkfs(const Args &a) {
-	auto locks = LockMembers(a.members);
+	auto locks = LockMembers(a.members, a.access.backend);
 	auto pool = Pool::Format(a.pool, a.members, a.access, a.block_size, a.overwrite);
 	for (auto &m : pool->Members()) {
 		printf("%s\t%llu\t%llu\n", m.path.c_str(), (unsigned long long)m.size, (unsigned long long)m.blocks);

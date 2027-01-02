@@ -286,6 +286,12 @@ void ValidateAccess(const Access &access);
 //! The drives a member names: itself, or each drive of a stripe set.
 std::vector<std::string> MemberDrives(const std::string &member);
 
+//! The block device, or with 'character' the character device, that the kernel's nvme driver gives namespace 1 of the
+//! controller at the PCI address 'name'. Any other name is returned as it is. Fails with ENXIO where the driver has no
+//! such namespace. 'devices' is the directory with an entry for each PCI address.
+std::string KernelDevice(const std::string &name, bool character,
+                         const std::string &devices = "/sys/bus/pci/devices");
+
 //! Fails for a file name the pool cannot hold: empty components, "." or "..", over MAX_FILE_NAME bytes.
 void ValidateName(const std::string &name);
 

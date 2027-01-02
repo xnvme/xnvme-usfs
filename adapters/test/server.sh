@@ -6,7 +6,7 @@
 # The tests of 'xnvme usfs serve' that start, stop or kill it, each on a fresh pool "ci": requests that must leave the pool
 # as it was, the index, a lease that the pool has no room for, a nearly full pool, a request over two members, a client
 # whose server is killed, the trace of the C interface's test, and the FUSE view, also after a server that was killed.
-# Under io_uring and io_uring_direct, also a member that xNVMe opens without a block size.
+# Under the kernel's backends, also members named by PCI address, and members that are refused.
 # Takes what with-xnvme-usfs.sh takes, with two or three members, and root for the view. With three, where files are on
 # members of different sizes, a request over three members and the C interface's test also run on a pool of all of them.
 # The third is to be smaller than the others.
@@ -90,20 +90,47 @@ crash() {
 	pid=""
 }
 
-# A link to a drive, named as a PCI address, is refused and does not stop the program with a signal
-case "$backend" in
-io_uring | io_uring_direct)
+# Under the kernel's backends, a member named by its PCI address is the drive that the kernel's nvme driver has there. A
+# link of that name is not followed, and a relative name, for which xNVMe gives no block size, is refused
+if [ "$backend" != upcie ]; then
 	mkdir "$work/links"
 	ln -s "${1%%[+]*}" "$work/links/0000:ff:00.0"
-	for command in mkfs info serve; do
-		status=0
-		(cd "$work/links" && "$XNVME" usfs $command --pool ci --backend "$backend" --member 0000:ff:00.0) \
-			>"$work/refused" 2>&1 || status=$?
-		[ "$status" -eq 1 ] && grep -q "cannot open member" "$work/refused" ||
-			fail "$command of a link named as a PCI address gives $status: $(cat "$work/refused")"
+	ln -s "${1%%[+]*}" "$work/links/drive"
+	for member in 0000:ff:00.0 drive; do
+		for command in mkfs info serve; do
+			status=0
+			(cd "$work/links" && "$XNVME" usfs $command --pool ci --backend "$backend" --member $member) \
+				>"$work/refused" 2>&1 || status=$?
+			[ "$status" -eq 1 ] && grep -q "cannot open member" "$work/refused" ||
+				fail "$command of the link $member gives $status: $(cat "$work/refused")"
+		done
 	done
-	;;
-esac
+	addresses=""
+	for m in "$1" "$2"; do
+		namespace=$(echo "$m" | sed -nE 's,^/dev/(nvme|ng)([0-9]+n[0-9]+)$,nvme\2,p')
+		addresses="$addresses $(cat "/sys/class/block/${namespace:-none}/device/address" 2>/dev/null || true)"
+	done
+	if [ "$(echo $addresses | wc -w)" -eq 2 ]; then
+		pool_of $addresses
+		format 256K
+		serve
+		"$XNVME" usfs cp ci in "$0" by-address
+		status=0
+		"$XNVME" usfs info --pool ci --backend "$backend" --member "$1" --member "$2" >"$work/refused" 2>&1 || status=$?
+		[ "$status" -eq 1 ] && grep -q "lists members" "$work/refused" ||
+			fail "info of a pool by other names than its own gives $status: $(cat "$work/refused")"
+		status=0
+		"$XNVME" usfs mkfs --pool ci --backend "$backend" --member "$1" --overwrite >"$work/refused" 2>&1 || status=$?
+		[ "$status" -eq 1 ] && grep -q "is in use" "$work/refused" ||
+			fail "mkfs of a drive served by its PCI address gives $status: $(cat "$work/refused")"
+		"$XNVME" usfs cp ci out by-address "$work/back"
+		cmp "$0" "$work/back" || fail "a file changed in a pool of members named by PCI address"
+		stop
+		pool_of "$1" "$2"
+	else
+		echo "server.sh: skipped members named by PCI address: '$1' and '$2' have none"
+	fi
+fi
 
 mkdir "$view"
 format 1M
