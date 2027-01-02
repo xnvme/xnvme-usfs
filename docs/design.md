@@ -347,7 +347,10 @@ the staged appends as one command at a sync, a truncate, the file's close, a
 write that reaches the block holding the file's end, or when the stage is full.
 An append of one command or more is written when it is made. Buffering issues
 fewer commands. A process that exits or crashes loses the appends in the stage,
-and a failure to write them is reported by the handle's close.
+and a failure to write them is reported by the handle's close. The file leases
+the blocks for an append before it copies the append into the stage. In a full
+pool the append itself therefore fails and changes nothing, and a later sync or
+truncate needs no blocks for the stage.
 
 ## I/O
 

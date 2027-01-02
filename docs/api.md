@@ -495,11 +495,12 @@ ssize_t xnvme_usfs_pwrite(struct xnvme_usfs_file *f, const void *buf, uint64_t n
 
 Writes the `nbytes` bytes of `buf` to the file at `offset`, and waits for
 the write to complete. The call leases the blocks that the write needs from
-the server, and returns `nbytes`. A lease fails with `-ENOSPC` when the pool
-has too few free blocks.
+the server, and returns `nbytes`. The call fails with `-ENOSPC` and leaves the
+file as it was when the pool has too few free blocks.
 
 Unless `XNVME_USFS_APPEND_BUFFER` is `0`, the library keeps an append that is
 shorter than one command in memory and sends no write command for it.
+The blocks for the append are leased before the call returns.
 `xnvme_usfs_fsync()`, `xnvme_usfs_ftruncate()` or `xnvme_usfs_close()` writes the
 appends held in memory.
 
